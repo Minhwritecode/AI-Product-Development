@@ -79,6 +79,20 @@ describe.each(backends)('F-20/F-21 station and serving (%s)', (mode) => {
         return String(response.json().data[0].id);
       }
 
+      const qr = pool ? await post('/tables/table_01/qr-token', 'round-table-qr') : undefined;
+      const tableToken = qr ? String(qr.json().data.token) : '';
+
+      async function guestStatus() {
+        return app.inject({ url: '/api/v1/guest/table-status', headers: { 'x-table-token': tableToken } });
+      }
+
+      if (pool) {
+        const guest = await guestStatus();
+        expect(guest.statusCode).toBe(200);
+        expect(guest.headers['cache-control']).toBe('no-store');
+        expect(guest.json().data).toEqual({ asOf: expect.any(String), rounds: [{ number: 1, status: 'PREPARING' }] });
+      }
+
       const kitchen = await getTicket('KITCHEN');
       const bar = await getTicket('BAR');
       const kitchenPath = `/tickets/${kitchen}`;
@@ -95,6 +109,8 @@ describe.each(backends)('F-20/F-21 station and serving (%s)', (mode) => {
       expect((await post(`${kitchenPath}/shortage`, 'round-test-too-many', { ...shortage, quantity: 3 })).statusCode).toBe(422);
       const reported = await post(`${kitchenPath}/shortage`, 'round-test-shortage', shortage);
       expect(reported.statusCode).toBe(200);
+
+      if (pool) expect((await guestStatus()).json().data.rounds).toEqual([{ number: 1, status: 'NEEDS_ASSISTANCE' }]);
       expect(reported.json().data).toMatchObject({
         status: 'DELAYED', shortage, lines: [{ quantity: 2, allergenNote: 'Không dùng đậu phộng' }]
       });
@@ -140,6 +156,13 @@ describe.each(backends)('F-20/F-21 station and serving (%s)', (mode) => {
       expect((await post(`${barPath}/serve`, 'round-serve-now')).statusCode).toBe(200);
       const served = await app.inject({ url: queuePath, headers });
       expect(served.json().data).toEqual([]);
+
+      if (pool) {
+        expect((await guestStatus()).json().data.rounds).toEqual([{ number: 1, status: 'SERVED' }]);
+        const vacated = await post(`/service-sessions/${seated.json().data.id}/vacate`, 'round-test-vacate');
+        expect(vacated.statusCode).toBe(200);
+        expect((await guestStatus()).statusCode).toBe(401);
+      }
     } finally {
       await app.close();
       await pool?.end();

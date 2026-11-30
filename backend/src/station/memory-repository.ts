@@ -65,6 +65,10 @@ export function createMemoryStationRepository(operations: OperationsRepository):
       return result;
     },
 
+    readLocalTicketStatuses(orderId) {
+      return [...tickets.values()].flatMap((ticket) => ticket.orderId === orderId ? [ticket.status] : []);
+    },
+
     createTicketDirect(ticket) {
       const key = `${ticket.orderId}:${ticket.stationCode}`;
 

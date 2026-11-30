@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { assert, assertBranchScope, assertPermission } from '../platform/errors.js';
 import type { Order, OrderRepository } from './types.js';
+import type { TicketStatus } from '../station/types.js';
+import { guestRoundStatus } from './guest-status.js';
 import { issueTableToken, verifyTableToken } from './table-token.js';
 
 type OrderRow = { id: string; branch_id: string; service_session_id: string; status: Order['status']; round_number: number; course_policy: Order['coursePolicy'] };
@@ -138,18 +140,55 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
     ,
     async issueTableToken(actor, tableId) {
       assertPermission(actor, 'queue:write');
-      const found = await pool.query<{ branch_id: string; qr_token_version: number }>('SELECT a.branch_id,t.qr_token_version FROM restaurant_tables t JOIN areas a ON a.id=t.area_id WHERE t.id=$1', [tableId]);
+
+      const found = await pool.query<{ branch_id: string; qr_token_version: number; session_id: string | null }>(
+        `SELECT a.branch_id, t.qr_token_version, session.id AS session_id
+         FROM restaurant_tables t JOIN areas a ON a.id = t.area_id
+         LEFT JOIN service_sessions session ON session.table_id = t.id AND session.branch_id = a.branch_id AND session.status = 'ACTIVE'
+         WHERE t.id = $1`, [tableId]
+      );
+
       assert(found.rowCount, 'NOT_FOUND', 'Table not found', 404); assertBranchScope(actor, found.rows[0].branch_id);
       const expiresAt = new Date(Date.now() + 8 * 60 * 60_000);
 
-      return { token: issueTableToken({ tableId, branchId: found.rows[0].branch_id, version: found.rows[0].qr_token_version, expiresAt: expiresAt.getTime() }, tokenSecret), expiresAt: expiresAt.toISOString() };
+      return { token: issueTableToken({ tableId, branchId: found.rows[0].branch_id, version: found.rows[0].qr_token_version, sessionId: found.rows[0].session_id ?? undefined, expiresAt: expiresAt.getTime() }, tokenSecret), expiresAt: expiresAt.toISOString() };
     },
+    async guestServiceStatus(token) {
+      const payload = verifyTableToken(token, tokenSecret);
+      assert(payload.sessionId, 'UNAUTHENTICATED', 'Table QR is invalid', 401);
+
+      const result = await pool.query<{ round_number: number | null; tickets: TicketStatus[] }>(
+        `SELECT recent.round_number, array_remove(array_agg(ticket.status), NULL) AS tickets
+         FROM service_sessions session
+         JOIN restaurant_tables t ON t.id = session.table_id
+         LEFT JOIN LATERAL (
+           SELECT id, round_number FROM orders
+           WHERE service_session_id = session.id AND branch_id = session.branch_id AND status = 'SENT'
+           ORDER BY round_number DESC LIMIT 20
+         ) recent ON true
+         LEFT JOIN ticket_snapshots ticket ON ticket.order_id = recent.id AND ticket.branch_id = session.branch_id
+         WHERE session.id = $1 AND session.table_id = $2 AND session.branch_id = $3
+           AND session.status = 'ACTIVE' AND t.qr_token_version = $4
+         GROUP BY recent.round_number ORDER BY recent.round_number DESC`,
+        [payload.sessionId, payload.tableId, payload.branchId, payload.version]
+      );
+
+      assert(result.rowCount, 'UNAUTHENTICATED', 'Table QR is invalid', 401);
+
+      return {
+        asOf: new Date().toISOString(),
+        rounds: result.rows.flatMap((row) => row.round_number === null
+          ? [] : [{ number: row.round_number, status: guestRoundStatus(row.tickets) }])
+      };
+    },
+
     async guestMenu(token) {
       const payload = verifyTableToken(token, tokenSecret);
       const table = await pool.query<{ id: string; label: string; qr_token_version: number }>('SELECT t.id,t.label,t.qr_token_version FROM restaurant_tables t JOIN areas a ON a.id=t.area_id WHERE t.id=$1 AND a.branch_id=$2', [payload.tableId, payload.branchId]);
       assert(table.rowCount && table.rows[0].qr_token_version === payload.version, 'UNAUTHENTICATED', 'Table QR is invalid', 401);
       const session = await pool.query<{ id: string }>('SELECT id FROM service_sessions WHERE table_id=$1 AND branch_id=$2 AND status=$3', [payload.tableId, payload.branchId, 'ACTIVE']);
       assert(session.rowCount, 'CONFLICT', 'There is no active table session', 409);
+      assert(!payload.sessionId || payload.sessionId === session.rows[0].id, 'UNAUTHENTICATED', 'Table QR is invalid', 401);
       const items = await pool.query<{ id: string; name: string; description: string; price: string; currency: string; allergen_codes: string[]; station_code: 'KITCHEN' | 'BAR' }>('SELECT mi.id,mi.name,mi.description,mi.price,mi.currency,mi.allergen_codes,mi.station_code FROM menu_items mi JOIN branches b ON b.restaurant_id=mi.restaurant_id WHERE b.id=$1 AND mi.status=$2 ORDER BY mi.name', [payload.branchId, 'PUBLISHED']);
 
       return { branchId: payload.branchId, tableId: payload.tableId, tableLabel: table.rows[0].label, serviceSessionId: session.rows[0].id, items: items.rows.map((item) => ({ id: item.id, name: item.name, description: item.description, price: Number(item.price), currency: item.currency, allergenCodes: item.allergen_codes, stationCode: item.station_code })) };

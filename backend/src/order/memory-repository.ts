@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { assert, assertBranchScope, assertPermission } from '../platform/errors.js';
 import type { Order, OrderRepository } from './types.js';
+import type { StationRepository } from '../station/types.js';
+import { guestRoundStatus } from './guest-status.js';
 import { issueTableToken, verifyTableToken } from './table-token.js';
 
-export function createMemoryOrderRepository(): OrderRepository {
+export function createMemoryOrderRepository(station?: StationRepository): OrderRepository {
   const orders = new Map<string, Order>();
   const replay = new Map<string, Order>();
   const menu = new Map([['item_chicken', { itemName: 'Gà nướng thảo mộc', unitPrice: 185000, currency: 'VND', stationCode: 'KITCHEN' as const, status: 'PUBLISHED' }], ['item_coffee', { itemName: 'Cà phê sữa', unitPrice: 55000, currency: 'VND', stationCode: 'BAR' as const, status: 'PUBLISHED' }]]);
@@ -26,7 +28,7 @@ export function createMemoryOrderRepository(): OrderRepository {
         return { ...line, itemName: item.itemName, unitPrice: item.unitPrice, currency: item.currency, stationCode: item.stationCode };
       });
 
-      const order: Order = { id: `order_${randomUUID()}`, branchId: input.branchId, serviceSessionId: input.serviceSessionId, status: 'DRAFT', roundNumber: 1, coursePolicy: input.coursePolicy, lines };
+      const order: Order = { id: `order_${randomUUID()}`, branchId: input.branchId, serviceSessionId: input.serviceSessionId, status: 'DRAFT', roundNumber: 1 + [...orders.values()].filter((item) => item.serviceSessionId === input.serviceSessionId).length, coursePolicy: input.coursePolicy, lines };
       orders.set(order.id, order); replay.set(key, order);
 
  return order;
@@ -57,8 +59,22 @@ export function createMemoryOrderRepository(): OrderRepository {
       assertPermission(actor, 'queue:write'); assertBranchScope(actor, table.branchId); assert(tableId === table.id, 'NOT_FOUND', 'Table not found', 404);
       const expiresAt = new Date(Date.now() + 8 * 60 * 60_000);
 
-      return { token: issueTableToken({ tableId, branchId: table.branchId, version: table.version, expiresAt: expiresAt.getTime() }, secret), expiresAt: expiresAt.toISOString() };
+      return { token: issueTableToken({ tableId, branchId: table.branchId, version: table.version, sessionId: table.serviceSessionId, expiresAt: expiresAt.getTime() }, secret), expiresAt: expiresAt.toISOString() };
     },
+    async guestServiceStatus(token) {
+      const payload = verifyTableToken(token, secret);
+      assert(payload.tableId === table.id && payload.branchId === table.branchId && payload.version === table.version &&
+        payload.sessionId === table.serviceSessionId, 'UNAUTHENTICATED', 'Table QR is invalid', 401);
+
+      return {
+        asOf: new Date().toISOString(),
+        rounds: [...orders.values()].filter((order) => order.serviceSessionId === table.serviceSessionId && order.status === 'SENT')
+          .slice(-20).reverse().map((order) => ({
+            number: order.roundNumber, status: guestRoundStatus(station?.readLocalTicketStatuses?.(order.id) ?? [])
+          }))
+      };
+    },
+
     async guestMenu(token) {
       const payload = verifyTableToken(token, secret);
       assert(payload.tableId === table.id && payload.branchId === table.branchId && payload.version === table.version, 'UNAUTHENTICATED', 'Table QR is invalid', 401);

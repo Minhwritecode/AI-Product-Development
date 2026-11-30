@@ -714,7 +714,12 @@ order riêng để đo delay và hiểu trải nghiệm khách.
   cập nhật cả nhóm trong một transaction. Ticket đã từ chối hoặc hủy được
   tách khỏi tập món cần phục vụ và vẫn giữ lịch sử. `AS_READY` xử lý từng ticket.
 - Additional order tạo round mới trong cùng session/bill và route lại theo station.
-- Guest/Server nhận status guest-safe; không hứa thời gian nếu chưa có estimate.
+- `GET /api/v1/guest/table-status` dùng `X-Table-Token` được cấp khi có phiên
+  đang hoạt động. Kết quả chỉ gồm `asOf` và tối đa 20 lượt đã gửi của phiên
+  hiện tại, với trạng thái chuẩn bị, sẵn sàng, đã phục vụ hoặc cần hỏi nhân viên.
+  Mã hết hạn, sai chi nhánh/bàn, bị thu hồi hoặc thuộc phiên đã kết thúc trả
+  lỗi chung. Mã bàn cũ vẫn dùng cho menu; khách có thể hỏi nhân viên để nhận mã phiên.
+- Trạng thái khách không mang ghi chú, lý do nội bộ, người xử lý hoặc cam kết thời gian.
 
 ## F-22 Billing, Discount & Split Bill
 

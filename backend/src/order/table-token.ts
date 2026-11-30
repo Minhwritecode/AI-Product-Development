@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { assert } from '../platform/errors.js';
 
-type Payload = { tableId: string; branchId: string; version: number; expiresAt: number };
+type Payload = { tableId: string; branchId: string; version: number; expiresAt: number; sessionId?: string };
 
 const encode = (payload: Payload) => Buffer.from(JSON.stringify(payload)).toString('base64url');
 

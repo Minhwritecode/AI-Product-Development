@@ -63,8 +63,9 @@ Roadmap này đã bao phủ toàn bộ production core; trạng thái code hiệ
 - Tuần 7–10 có dashboard/đối soát tồn cơ bản, reservation, queue, vòng đời bàn,
   order draft và guest table QR.
 - Tuần 11–12 có KDS Bếp/Bar, bàn giao cùng trạm, báo trễ/thiếu/từ chối và quầy
-  phục vụ theo từng ticket hoặc cả lượt. Tuần 12 còn guest hospitality status
-  và kiểm chứng liên kết với bill khi triển khai Tuần 13.
+  phục vụ theo từng ticket hoặc cả lượt, cùng trạng thái lượt gọi món qua QR.
+  Kênh thông báo thiết bị cần gateway được cấu hình và xác nhận giao nhận.
+  Liên kết với bill được kiểm chứng khi triển khai Tuần 13.
 - Tuần 13–16 còn billing/payment, reporting và tích hợp mở rộng, AI runtime,
   release hardening và mobile delivery.
 

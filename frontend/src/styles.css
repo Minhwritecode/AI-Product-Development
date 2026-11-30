@@ -399,3 +399,10 @@ a:focus-visible, summary:focus-visible, textarea:focus-visible { outline: 2px so
 
 .operations-view .view-header h1 { font-size: clamp(1.6rem, 3vw, 2.25rem); line-height: 1.2; letter-spacing: -.025em; }
 .operations-view .view-header .button-row .button { width: auto; margin-top: 0; }
+
+.guest-service-status { margin: 1rem 0 1.5rem; padding-block: .75rem; border-block: 1px solid var(--line); }
+.guest-service-status header, .guest-service-status li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.guest-service-status h2 { margin: 0; font-size: 1.125rem; }
+.guest-service-status ul { padding: 0; list-style: none; }
+.guest-service-status li { padding: .5rem 0; }
+.guest-service-time { color: var(--soft); }

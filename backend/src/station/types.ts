@@ -67,5 +67,6 @@ export type StationRepository = {
   listRecipients(actor: Actor, branchId: string, stationCode: StationCode): Promise<StationRecipient[]>;
   servingQueue(actor: Actor, branchId: string): Promise<StationTicket[]>;
   command(actor: Actor, ticketId: string, command: StationCommand, key: string, requestId: string): Promise<StationTicket>;
+  readLocalTicketStatuses?(orderId: string): TicketStatus[];
   createTicketDirect?(ticket: StationTicket): void;
 };

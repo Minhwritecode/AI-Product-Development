@@ -128,6 +128,10 @@ export type StationTicket = {
   rejectReason?: string;
 };
 
+export type GuestRoundStatus = 'PREPARING' | 'READY' | 'SERVED' | 'NEEDS_ASSISTANCE';
+
+export type GuestServiceStatus = { asOf: string; rounds: Array<{ number: number; status: GuestRoundStatus }> };
+
 export type StationCommand = 'accept' | 'start' | 'ready' | 'delay' | 'reject' | 'shortage' | 'handover' | 'pick-up' | 'serve';
 
 export type StationCommandDetails = { reason: string; recipientId?: string; lineIndex?: number; quantity?: number };
@@ -152,7 +156,10 @@ export function createApiClient(baseUrl: string) {
     const envelope = (await response.json()) as ApiEnvelope<T>;
 
     if (!response.ok || envelope.error) {
-      throw new Error(envelope.error?.message ?? `Request failed with status ${response.status}`);
+      const error = new Error(envelope.error?.message ?? `Request failed with status ${response.status}`);
+
+      if (path === '/v1/guest/table-status' && response.status === 401) error.name = 'GuestQrUnavailable';
+      throw error;
     }
 
     if (envelope.data === null) throw new Error('The API returned no data');
@@ -176,6 +183,7 @@ export function createApiClient(baseUrl: string) {
     createOrderDraft: (token: string, sessionId: string, input: { branchId: string; coursePolicy: 'AS_READY' | 'SERVE_TOGETHER'; lines: Array<{ menuItemId: string; quantity: number; modifierOptionIds?: string[]; allergenNote?: string; guestNote?: string }> }) => request<SessionOrder>(`/v1/service-sessions/${encodeURIComponent(sessionId)}/orders`, { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify(input) }, token),
     updateOrderDraft: (token: string, orderId: string, input: { coursePolicy: 'AS_READY' | 'SERVE_TOGETHER'; lines: Array<{ menuItemId: string; quantity: number; modifierOptionIds?: string[]; allergenNote?: string; guestNote?: string }> }) => request<SessionOrder>(`/v1/orders/${encodeURIComponent(orderId)}`, { method: 'PATCH', headers: { 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify(input) }, token),
     sendOrder: (token: string, orderId: string) => request<SessionOrder>(`/v1/orders/${encodeURIComponent(orderId)}/send`, { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() } }, token),
+    guestServiceStatus: (tableToken: string) => request<GuestServiceStatus>('/v1/guest/table-status', { headers: { 'X-Table-Token': tableToken } }),
     guestTableMenu: (tableToken: string) => request<GuestTableMenu>('/v1/guest/table-menu', { headers: { 'X-Table-Token': tableToken } }),
     submitGuestTableRequest: (tableToken: string, lines: FohRequest['lines']) => request<FohRequest>('/v1/guest/table-requests', { method: 'POST', headers: { 'X-Table-Token': tableToken, 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify({ lines }) }),
     fohRequests: (token: string, branchId: string) => request<FohRequest[]>(`/v1/foh/requests?branchId=${encodeURIComponent(branchId)}`, {}, token),
