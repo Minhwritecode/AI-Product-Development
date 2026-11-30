@@ -14,6 +14,7 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
 
     try {
       await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify([command, key])]);
       const previous = await client.query<{ response: T }>('SELECT response FROM guest_idempotency_records WHERE idempotency_key=$1 AND command=$2', [key, command]);
 
       if (previous.rowCount) {
@@ -85,7 +86,7 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
         const order = found.rows[0];
         assertBranchScope(actor, order.branch_id);
         assert(order.status === 'DRAFT', 'CONFLICT', 'Only draft orders can be changed', 409);
-        await client.query('DELETE FROM order_lines WHERE order_id=$1', [orderId]);
+        await client.query('DELETE FROM order_lines WHERE order_id=$1 ORDER BY id', [orderId]);
         await writeLines(client, orderId, order.branch_id, input.lines);
         await client.query('UPDATE orders SET course_policy=$2 WHERE id=$1', [orderId, input.coursePolicy]);
         await client.query('INSERT INTO audit_logs(branch_id,actor_id,action,entity_type,entity_id,request_id) VALUES($1,$2,$3,$4,$5,$6)', [order.branch_id, actor.id, 'ORDER_DRAFT_UPDATED', 'ORDER', orderId, requestId]);
@@ -96,18 +97,34 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
     async send(actor, orderId, key, requestId) {
       assertPermission(actor, 'queue:write');
 
-      return transaction(key, 'ORDER_SEND', async (client) => {
+      const scope = await pool.query<{ branch_id: string }>('SELECT branch_id FROM orders WHERE id=$1', [orderId]);
+      assert(scope.rows[0], 'NOT_FOUND', 'Order not found', 404);
+      assertBranchScope(actor, scope.rows[0].branch_id);
+
+      return transaction(JSON.stringify([actor.id, orderId, key]), 'ORDER_SEND', async (client) => {
         const found = await client.query<OrderRow>('SELECT id,branch_id,service_session_id,status,round_number,course_policy FROM orders WHERE id=$1 FOR UPDATE', [orderId]);
         assert(found.rowCount, 'NOT_FOUND', 'Order not found', 404); assertBranchScope(actor, found.rows[0].branch_id); assert(found.rows[0].status === 'DRAFT', 'CONFLICT', 'Only draft orders can be sent', 409);
-        const lines = await client.query<{ menu_item_id: string; item_name: string; quantity: number; modifiers: unknown; allergen_note: string | null; guest_note: string | null; station_code: 'KITCHEN' | 'BAR' }>('SELECT menu_item_id,item_name,quantity,modifiers,allergen_note,guest_note,station_code FROM order_lines WHERE order_id=$1', [orderId]);
+        const lines = await client.query<{ menu_item_id: string; item_name: string; quantity: number; modifiers: string[]; allergen_note: string | null; guest_note: string | null; station_code: 'KITCHEN' | 'BAR' }>('SELECT menu_item_id,item_name,quantity,modifiers,allergen_note,guest_note,station_code FROM order_lines WHERE order_id=$1 ORDER BY id', [orderId]);
         assert(lines.rowCount, 'CONFLICT', 'Order has no lines', 409);
         await client.query('UPDATE orders SET status=$2,sent_at=now() WHERE id=$1', [orderId, 'SENT']);
 
         const sessionTable = await client.query<{ table_label: string }>('SELECT t.label AS table_label FROM service_sessions ss JOIN restaurant_tables t ON t.id=ss.table_id WHERE ss.id=$1', [found.rows[0].service_session_id]);
         const tableLabel = sessionTable.rows[0]?.table_label ?? 'Bàn';
 
+        const modifierIds = [...new Set(lines.rows.flatMap((line) => line.modifiers))];
+
+        const options = modifierIds.length
+          ? (await client.query<{ id: string; label: string }>('SELECT id, label FROM modifier_options WHERE id = ANY($1::text[])', [modifierIds])).rows
+          : [];
+
+        const modifierLabels = new Map(options.map((option) => [option.id, option.label]));
+
         for (const stationCode of ['KITCHEN', 'BAR'] as const) {
-          const stationLines = lines.rows.filter((line) => line.station_code === stationCode);
+          const stationLines = lines.rows.filter((line) => line.station_code === stationCode).map((line) => ({
+            menuItemId: line.menu_item_id, itemName: line.item_name, quantity: line.quantity, stationCode,
+            modifierOptionIds: line.modifiers, modifierLabels: line.modifiers.map((id) => modifierLabels.get(id) ?? id),
+            allergenNote: line.allergen_note ?? undefined, guestNote: line.guest_note ?? undefined
+          }));
 
           if (!stationLines.length) continue;
           await client.query('INSERT INTO ticket_snapshots(id,order_id,branch_id,station_code,snapshot) VALUES($1,$2,$3,$4,$5)', [`ticket_${randomUUID()}`, orderId, found.rows[0].branch_id, stationCode, JSON.stringify({ orderId, serviceSessionId: found.rows[0].service_session_id, tableLabel, roundNumber: found.rows[0].round_number, coursePolicy: found.rows[0].course_policy, stationCode, lines: stationLines })]);

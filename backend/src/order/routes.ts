@@ -107,7 +107,8 @@ export function registerOrderRoutes(
           tableLabel: 'T01',
           roundNumber: result.roundNumber,
           coursePolicy: result.coursePolicy,
-          lines: stationLines,
+          lines: stationLines.map(({ menuItemId, itemName, quantity, stationCode, modifierOptionIds, allergenNote, guestNote }) =>
+            ({ menuItemId, itemName, quantity, stationCode, modifierOptionIds, allergenNote, guestNote })),
           createdAt: new Date().toISOString()
         });
       }

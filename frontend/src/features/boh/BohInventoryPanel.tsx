@@ -148,24 +148,22 @@ export function BohInventoryPanel({ api, token, branchId, onNotice, onError }: P
     <section className="operations-view" aria-labelledby="boh-title">
       <header className="view-header">
         <div>
-          <span className="micro-label">BOH CONTROL · WEEKS 05–06</span>
-          <h1 id="boh-title">Từ nhập hàng đến<br /><em>tồn kho có dấu vết.</em></h1>
-          <p>PO, receipt, chuyển kho, kiểm kê và hao hụt chạy qua command có idempotency, ledger và audit.</p>
+          <h1 id="boh-title">Kho và mua hàng</h1>
         </div>
-        <div className="view-summary"><strong>{data.stockBalances.filter((item) => item.locationKind === 'BRANCH').length}</strong><span>stock lines tại branch</span></div>
+        <div className="view-summary"><strong>{data.stockBalances.filter((item) => item.locationKind === 'BRANCH').length}</strong><span>dòng tồn chi nhánh</span></div>
       </header>
 
       <div className="operations-metrics" aria-label="BOH summary">
-        <article className="ops-stat"><span>PO đang theo dõi</span><strong>{data.purchaseOrders.length}</strong><small>Draft không mutate stock</small></article>
-        <article className="ops-stat"><span>Yêu cầu chờ duyệt</span><strong>{pendingRequests}</strong><small>Branch scope enforced</small></article>
-        <article className="ops-stat"><span>Ledger events</span><strong>{data.ledger.length}</strong><small>Append-only source</small></article>
-        <article className="ops-stat ops-stat-alert"><span>Variance quantity</span><strong>{varianceQuantity}</strong><small>Incomplete theory không coi là zero</small></article>
+        <article className="ops-stat"><span>PO đang theo dõi</span><strong>{data.purchaseOrders.length}</strong></article>
+        <article className="ops-stat"><span>Yêu cầu chờ duyệt</span><strong>{pendingRequests}</strong></article>
+        <article className="ops-stat"><span>Bút toán tồn kho</span><strong>{data.ledger.length}</strong></article>
+        <article className="ops-stat ops-stat-alert"><span>Chênh lệch kiểm kê</span><strong>{varianceQuantity}</strong><small>Các dòng đủ dữ liệu</small></article>
       </div>
 
       <div className="master-tabs" role="tablist" aria-label="BOH workflow">
-        <button role="tab" aria-selected={tab === 'procurement'} className={`master-tab ${tab === 'procurement' ? 'active' : ''}`} onClick={() => setTab('procurement')}>Purchasing & receipt</button>
-        <button role="tab" aria-selected={tab === 'stock'} className={`master-tab ${tab === 'stock' ? 'active' : ''}`} onClick={() => setTab('stock')}>Branch stock</button>
-        <button role="tab" aria-selected={tab === 'control'} className={`master-tab ${tab === 'control' ? 'active' : ''}`} onClick={() => setTab('control')}>Count & wastage</button>
+        <button role="tab" aria-selected={tab === 'procurement'} className={`master-tab ${tab === 'procurement' ? 'active' : ''}`} onClick={() => setTab('procurement')}>Mua và nhập hàng</button>
+        <button role="tab" aria-selected={tab === 'stock'} className={`master-tab ${tab === 'stock' ? 'active' : ''}`} onClick={() => setTab('stock')}>Tồn chi nhánh</button>
+        <button role="tab" aria-selected={tab === 'control'} className={`master-tab ${tab === 'control' ? 'active' : ''}`} onClick={() => setTab('control')}>Kiểm kê và hao hụt</button>
       </div>
 
       {tab === 'procurement' && (

@@ -112,8 +112,12 @@ export type StationTicket = {
   tableLabel: string;
   roundNumber: number;
   coursePolicy: 'AS_READY' | 'SERVE_TOGETHER';
-  lines: Array<{ menuItemId: string; itemName: string; quantity: number; modifierOptionIds?: string[]; allergenNote?: string; guestNote?: string; stationCode: StationCode }>;
+  lines: Array<{ menuItemId: string; itemName: string; quantity: number; modifierOptionIds?: string[]; modifierLabels?: string[]; allergenNote?: string; guestNote?: string; stationCode: StationCode }>;
   createdAt: string;
+  readyAt?: string;
+  waitingFor?: StationCode[];
+  handover?: { recipientId: string; recipientName: string; at: string; reason: string };
+  shortage?: { lineIndex: number; quantity: number; reason: string; at: string };
   acceptedAt?: string;
   preparedAt?: string;
   pickedUpAt?: string;
@@ -124,16 +128,22 @@ export type StationTicket = {
   rejectReason?: string;
 };
 
+export type StationCommand = 'accept' | 'start' | 'ready' | 'delay' | 'reject' | 'shortage' | 'handover' | 'pick-up' | 'serve';
+
+export type StationCommandDetails = { reason: string; recipientId?: string; lineIndex?: number; quantity?: number };
+
 export function createApiClient(baseUrl: string) {
   const root = baseUrl.replace(/\/$/, '');
 
   async function request<T>(path: string, options: RequestInit = {}, token?: string): Promise<T> {
     const headers = new Headers(options.headers);
-    headers.set('Content-Type', 'application/json');
+
+    if (options.body != null) headers.set('Content-Type', 'application/json');
 
     if (token) headers.set('Authorization', `Bearer ${token}`);
 
     const response = await fetch(`${root}${path}`, {
+      signal: AbortSignal.timeout(10000),
       ...options,
       headers
     });
@@ -153,6 +163,7 @@ export function createApiClient(baseUrl: string) {
   return {
     login: (email: string, password: string) => request<LoginData>('/v1/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
     logout: (token: string) => request<{ revoked: boolean }>('/v1/auth/logout', { method: 'POST' }, token),
+    me: async (token: string) => (await request<{ user: SessionUser }>('/v1/auth/me', {}, token)).user,
     overview: (token: string) => request<SetupOverview>('/v1/setup/overview', {}, token),
     floorBoard: (token: string, branchId: string) => request<FloorBoard>(`/v1/branches/${encodeURIComponent(branchId)}/floor`, {}, token),
     holdTable: (token: string, input: { branchId: string; tableId: string; partySize: number; minutes: number }) => request<{ id: string; tableId: string; expiresAt: string }>('/v1/table-holds', { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify(input) }, token),
@@ -171,7 +182,11 @@ export function createApiClient(baseUrl: string) {
     commandFohRequest: (token: string, requestId: string, command: 'acknowledge' | 'reject' | 'complete') => request<FohRequest>(`/v1/foh/requests/${encodeURIComponent(requestId)}/${command}`, { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() } }, token),
     stationTickets: (token: string, station: StationCode, branchId: string, status?: TicketStatus) => request<StationTicket[]>(`/v1/stations/${encodeURIComponent(station)}/tickets?branchId=${encodeURIComponent(branchId)}${status ? `&status=${encodeURIComponent(status)}` : ''}`, {}, token),
     servingQueue: (token: string, branchId: string) => request<StationTicket[]>(`/v1/branches/${encodeURIComponent(branchId)}/serving-queue`, {}, token),
-    commandTicket: (token: string, ticketId: string, command: 'accept' | 'start' | 'ready' | 'delay' | 'reject' | 'pick-up' | 'serve', reason?: string) => request<StationTicket>(`/v1/tickets/${encodeURIComponent(ticketId)}/${command}`, { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body: reason ? JSON.stringify({ reason }) : undefined }, token),
+    stationRecipients: (token: string, station: StationCode, branchId: string) => request<Array<{ id: string; name: string }>>(`/v1/stations/${station}/recipients?branchId=${encodeURIComponent(branchId)}`, {}, token),
+    commandTicket: (token: string, ticketId: string, command: StationCommand, details?: StationCommandDetails, key = crypto.randomUUID().toString()) =>
+      request<StationTicket>(`/v1/tickets/${encodeURIComponent(ticketId)}/${command}`, {
+        method: 'POST', headers: { 'Idempotency-Key': key }, body: details ? JSON.stringify(details) : undefined
+      }, token),
     operationsWorkspace: (token: string, branchId: string) => request<StaffWorkspace>(`/v1/operations/workspace?branchId=${encodeURIComponent(branchId)}`, {}, token),
     masterData: (token: string, branchId: string) => request<MasterDataOverview>(`/v1/master-data/overview?branchId=${encodeURIComponent(branchId)}`, {}, token),
     createTask: (token: string, input: { branchId: string; title: string; sourceType: string; priority?: string }) => request<OperationalTask>('/v1/operational-tasks', { method: 'POST', body: JSON.stringify(input) }, token),

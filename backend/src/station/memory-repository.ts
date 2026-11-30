@@ -1,170 +1,74 @@
-import { assert, assertBranchScope, assertPermission } from '../platform/errors.js';
+import { assert, assertBranchScope } from '../platform/errors.js';
+import type { OperationsRepository } from '../operations/types.js';
+import { applyStationCommand, assertStationAccess, servingCommand, servingTickets } from './service.js';
 import type { StationRepository, StationTicket } from './types.js';
 
-export function createMemoryStationRepository(): StationRepository {
+export function createMemoryStationRepository(operations: OperationsRepository): StationRepository {
   const tickets = new Map<string, StationTicket>();
-  const replay = new Map<string, StationTicket>();
+  const replay = new Map<string, { fingerprint: string; result: StationTicket }>();
 
   return {
     async listTickets(actor, branchId, stationCode, status) {
-      assertPermission(actor, 'queue:read');
+      assertStationAccess(actor, stationCode);
       assertBranchScope(actor, branchId);
 
-      return [...tickets.values()]
-        .filter((t) => t.branchId === branchId)
-        .filter((t) => (stationCode ? t.stationCode === stationCode : true))
-        .filter((t) => (status ? t.status === status : true))
-        .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+      return [...tickets.values()].filter((ticket) =>
+        ticket.branchId === branchId && ticket.stationCode === stationCode && (!status || ticket.status === status));
+    },
+
+    async listRecipients(actor, branchId, stationCode) {
+      assertStationAccess(actor, stationCode, true);
+      assertBranchScope(actor, branchId);
+      const { staff, stationAssignments } = await operations.getStaffWorkspace(actor, branchId);
+      const now = Date.now();
+
+      return staff.filter((member) => member.status === 'ACTIVE' && member.email !== actor.email && stationAssignments.some((assignment) =>
+        assignment.staffId === member.id && assignment.roleCode === stationCode && assignment.stationCode === stationCode &&
+        assignment.status === 'ACTIVE' && Date.parse(assignment.effectiveFrom) <= now &&
+        (!assignment.effectiveTo || Date.parse(assignment.effectiveTo) > now)))
+        .map((member) => ({ id: member.id, name: member.displayName }));
     },
 
     async servingQueue(actor, branchId) {
-      assertPermission(actor, 'queue:read');
+      assertStationAccess(actor, 'SERVING');
       assertBranchScope(actor, branchId);
 
-      return [...tickets.values()]
-        .filter((t) => t.branchId === branchId && (t.status === 'READY' || t.status === 'PICKED_UP'))
-        .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+      return servingTickets([...tickets.values()].filter((ticket) => ticket.branchId === branchId));
     },
 
-    async accept(actor, ticketId, key) {
-      assertPermission(actor, 'queue:write');
-      const prior = replay.get(`accept:${key}`);
+    async command(actor, ticketId, command, key) {
+      const initial = tickets.get(ticketId);
+      assert(initial, 'NOT_FOUND', 'Ticket not found', 404);
+      assertBranchScope(actor, initial.branchId);
+      assertStationAccess(actor, servingCommand(command) ? 'SERVING' : initial.stationCode, true);
 
-      if (prior) return prior;
+      const recipients = command.action === 'handover' ? await this.listRecipients(actor, initial.branchId, initial.stationCode) : [];
+      const replayKey = JSON.stringify([actor.id, key]);
+      const fingerprint = JSON.stringify([ticketId, command]);
+      const prior = replay.get(replayKey);
 
-      const ticket = tickets.get(ticketId);
-      assert(ticket, 'NOT_FOUND', 'Ticket not found', 404);
-      assertBranchScope(actor, ticket.branchId);
-      assert(ticket.status === 'NEW', 'CONFLICT', `Cannot accept ticket in status ${ticket.status}`, 409);
+      if (prior) {
+        assert(prior.fingerprint === fingerprint, 'CONFLICT', 'Idempotency key already used for another command', 409);
 
-      ticket.status = 'ACCEPTED';
-      ticket.acceptedBy = actor.id;
-      ticket.acceptedAt = new Date().toISOString();
-      replay.set(`accept:${key}`, ticket);
+        return prior.result;
+      }
 
-      return ticket;
+      const ticket = tickets.get(ticketId) ?? initial;
+      const round = [...tickets.values()].filter((item) => item.orderId === ticket.orderId);
+      const recipient = command.action === 'handover' ? recipients.find((item) => item.id === command.recipientId) : undefined;
+      const updates = applyStationCommand(ticket, round, command, actor, new Date().toISOString(), recipient);
+
+      for (const updated of updates) tickets.set(updated.id, updated);
+      const result = tickets.get(ticketId) ?? ticket;
+      replay.set(replayKey, { fingerprint, result });
+
+      return result;
     },
 
-    async start(actor, ticketId, key) {
-      assertPermission(actor, 'queue:write');
-      const prior = replay.get(`start:${key}`);
+    createTicketDirect(ticket) {
+      const key = `${ticket.orderId}:${ticket.stationCode}`;
 
-      if (prior) return prior;
-
-      const ticket = tickets.get(ticketId);
-      assert(ticket, 'NOT_FOUND', 'Ticket not found', 404);
-      assertBranchScope(actor, ticket.branchId);
-      assert(ticket.status === 'ACCEPTED' || ticket.status === 'NEW', 'CONFLICT', `Cannot start ticket in status ${ticket.status}`, 409);
-
-      ticket.status = 'PREPARING';
-      ticket.preparedBy = actor.id;
-      ticket.preparedAt = new Date().toISOString();
-      replay.set(`start:${key}`, ticket);
-
-      return ticket;
-    },
-
-    async ready(actor, ticketId, key) {
-      assertPermission(actor, 'queue:write');
-      const prior = replay.get(`ready:${key}`);
-
-      if (prior) return prior;
-
-      const ticket = tickets.get(ticketId);
-      assert(ticket, 'NOT_FOUND', 'Ticket not found', 404);
-      assertBranchScope(actor, ticket.branchId);
-      assert(ticket.status === 'PREPARING' || ticket.status === 'ACCEPTED', 'CONFLICT', `Cannot complete ticket in status ${ticket.status}`, 409);
-
-      ticket.status = 'READY';
-
-      if (!ticket.preparedAt) ticket.preparedAt = new Date().toISOString();
-
-      if (!ticket.preparedBy) ticket.preparedBy = actor.id;
-      replay.set(`ready:${key}`, ticket);
-
-      return ticket;
-    },
-
-    async delay(actor, ticketId, reason, key) {
-      assertPermission(actor, 'queue:write');
-      assert(reason.trim().length > 0, 'VALIDATION_ERROR', 'Delay reason is required');
-      const prior = replay.get(`delay:${key}`);
-
-      if (prior) return prior;
-
-      const ticket = tickets.get(ticketId);
-      assert(ticket, 'NOT_FOUND', 'Ticket not found', 404);
-      assertBranchScope(actor, ticket.branchId);
-      assert(['NEW', 'ACCEPTED', 'PREPARING'].includes(ticket.status), 'CONFLICT', `Cannot delay ticket in status ${ticket.status}`, 409);
-
-      ticket.status = 'DELAYED';
-      ticket.delayedAt = new Date().toISOString();
-      ticket.delayReason = reason.trim();
-      replay.set(`delay:${key}`, ticket);
-
-      return ticket;
-    },
-
-    async reject(actor, ticketId, reason, key) {
-      assertPermission(actor, 'queue:write');
-      assert(reason.trim().length > 0, 'VALIDATION_ERROR', 'Reject reason is required');
-      const prior = replay.get(`reject:${key}`);
-
-      if (prior) return prior;
-
-      const ticket = tickets.get(ticketId);
-      assert(ticket, 'NOT_FOUND', 'Ticket not found', 404);
-      assertBranchScope(actor, ticket.branchId);
-      assert(['NEW', 'ACCEPTED', 'DELAYED'].includes(ticket.status), 'CONFLICT', `Cannot reject ticket in status ${ticket.status}`, 409);
-
-      ticket.status = 'REJECTED';
-      ticket.rejectedAt = new Date().toISOString();
-      ticket.rejectReason = reason.trim();
-      replay.set(`reject:${key}`, ticket);
-
-      return ticket;
-    },
-
-    async pickup(actor, ticketId, key) {
-      assertPermission(actor, 'queue:write');
-      const prior = replay.get(`pickup:${key}`);
-
-      if (prior) return prior;
-
-      const ticket = tickets.get(ticketId);
-      assert(ticket, 'NOT_FOUND', 'Ticket not found', 404);
-      assertBranchScope(actor, ticket.branchId);
-      assert(ticket.status === 'READY', 'CONFLICT', `Cannot pickup ticket in status ${ticket.status}`, 409);
-
-      ticket.status = 'PICKED_UP';
-      ticket.pickedUpBy = actor.id;
-      ticket.pickedUpAt = new Date().toISOString();
-      replay.set(`pickup:${key}`, ticket);
-
-      return ticket;
-    },
-
-    async serve(actor, ticketId, key) {
-      assertPermission(actor, 'queue:write');
-      const prior = replay.get(`serve:${key}`);
-
-      if (prior) return prior;
-
-      const ticket = tickets.get(ticketId);
-      assert(ticket, 'NOT_FOUND', 'Ticket not found', 404);
-      assertBranchScope(actor, ticket.branchId);
-      assert(ticket.status === 'PICKED_UP' || ticket.status === 'READY', 'CONFLICT', `Cannot serve ticket in status ${ticket.status}`, 409);
-
-      ticket.status = 'SERVED';
-      ticket.servedBy = actor.id;
-      ticket.servedAt = new Date().toISOString();
-      replay.set(`serve:${key}`, ticket);
-
-      return ticket;
-    },
-
-    createTicketDirect(ticket: StationTicket) {
-      tickets.set(ticket.id, ticket);
+      if (!tickets.has(key)) tickets.set(key, { ...ticket, id: key });
     }
   };
 }
