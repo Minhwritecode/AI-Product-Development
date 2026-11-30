@@ -9,7 +9,11 @@ import { createPostgresFloorRepository } from './floor/postgres-repository.js';
 import { createPostgresOrderRepository } from './order/postgres-repository.js';
 import { createPostgresStationRepository } from './station/postgres-repository.js';
 
+import { startStationDelivery, stationDeliveryConfig } from './notifications/station-delivery.js';
+
 const config = loadConfig();
+
+const deliveryConfig = config.databaseUrl ? stationDeliveryConfig(process.env) : undefined;
 
 const pool = config.databaseUrl
   ? createPool(config.databaseUrl, {
@@ -39,7 +43,12 @@ try {
   process.exit(1);
 }
 
+const stopDelivery = pool && deliveryConfig ? startStationDelivery(pool, deliveryConfig, () => {
+  app.log.error('Could not update station notification delivery');
+}) : undefined;
+
 const shutdown = async () => {
+  await stopDelivery?.();
   await app.close();
   await pool?.end();
 };
