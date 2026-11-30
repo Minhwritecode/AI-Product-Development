@@ -15,6 +15,12 @@ export function registerOrderRoutes(
     return envelope(await orderRepository.issueTableToken(actor(request), request.params.tableId, request.id), request.id);
   });
 
+  app.get('/api/v1/guest/table-status', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+
+    return envelope(await orderRepository.guestServiceStatus(readTableToken(request)), request.id);
+  });
+
   app.get('/api/v1/guest/table-menu', async (request) => {
     return envelope(await orderRepository.guestMenu(readTableToken(request)), request.id);
   });
@@ -107,7 +113,8 @@ export function registerOrderRoutes(
           tableLabel: 'T01',
           roundNumber: result.roundNumber,
           coursePolicy: result.coursePolicy,
-          lines: stationLines,
+          lines: stationLines.map(({ menuItemId, itemName, quantity, stationCode, modifierOptionIds, allergenNote, guestNote }) =>
+            ({ menuItemId, itemName, quantity, stationCode, modifierOptionIds, allergenNote, guestNote })),
           createdAt: new Date().toISOString()
         });
       }

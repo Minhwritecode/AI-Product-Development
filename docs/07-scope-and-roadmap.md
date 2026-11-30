@@ -60,9 +60,14 @@ Roadmap này đã bao phủ toàn bộ production core; trạng thái code hiệ
   warehouse ledger, branch stock request/transfer, daily count và wastage. Có
   migration `005_weeks_5_6_inventory.sql`, idempotency, branch scope, audit,
   memory fixture, cloud PostgreSQL repository và BOH console.
-- Chưa triển khai production code: Tuần 7–16, gồm dashboard/reconciliation,
-  FOH queue, service/order, kitchen/bar, billing/payment, reporting, AI boundary
-  hardening, release hardening và mobile delivery.
+- Tuần 7–10 có dashboard/đối soát tồn cơ bản, reservation, queue, vòng đời bàn,
+  order draft và guest table QR.
+- Tuần 11–12 có KDS Bếp/Bar, bàn giao cùng trạm, báo trễ/thiếu/từ chối và quầy
+  phục vụ theo từng ticket hoặc cả lượt, cùng trạng thái lượt gọi món qua QR.
+  Kênh thông báo thiết bị cần gateway được cấu hình và xác nhận giao nhận.
+  Liên kết với bill được kiểm chứng khi triển khai Tuần 13.
+- Tuần 13–16 còn billing/payment, reporting và tích hợp mở rộng, AI runtime,
+  release hardening và mobile delivery.
 
 Mỗi mục chỉ được chuyển sang “Done” khi có migration, command/API, permission,
 audit, failure path, test và browser evidence theo Definition of Done bên dưới.

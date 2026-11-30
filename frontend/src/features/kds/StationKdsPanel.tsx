@@ -1,394 +1,238 @@
-import { useCallback, useEffect, useState } from 'react';
-import type { createApiClient, StationCode, StationTicket, TicketStatus } from '../../lib/api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import type { createApiClient, StationCode, StationCommand, StationCommandDetails, StationTicket, TicketStatus } from '../../lib/api';
 
-type Props = {
-  api: ReturnType<typeof createApiClient>;
+type Props = { api: ReturnType<typeof createApiClient>; token: string; branchId: string };
+
+const stationNames = { KITCHEN: 'Bếp', BAR: 'Quầy bar' };
+
+const statuses: Record<TicketStatus, string> = {
+  NEW: 'Mới', ACCEPTED: 'Đã nhận', PREPARING: 'Đang chế biến',
+  READY: 'Chờ phục vụ', PICKED_UP: 'Đang bưng', SERVED: 'Đã phục vụ',
+  DELAYED: 'Đang chờ xử lý', REJECTED: 'Đã từ chối', CANCELLED: 'Đã hủy'
+};
+
+const filters = [
+  { name: 'Đang xử lý', statuses: ['NEW', 'ACCEPTED', 'PREPARING', 'DELAYED'] },
+  { name: 'Chờ phục vụ', statuses: ['READY', 'PICKED_UP'] },
+  { name: 'Sự cố', statuses: ['DELAYED', 'REJECTED'] }
+];
+
+const nextAction: Partial<Record<TicketStatus, { command: StationCommand; label: string }>> = {
+  NEW: { command: 'accept', label: 'Nhận phiếu' },
+  ACCEPTED: { command: 'start', label: 'Bắt đầu chế biến' },
+  PREPARING: { command: 'ready', label: 'Món đã sẵn sàng' },
+  DELAYED: { command: 'start', label: 'Tiếp tục chế biến' }
+};
+
+const detailLabels = { delay: 'Báo trễ', shortage: 'Báo thiếu món', handover: 'Bàn giao', reject: 'Từ chối phiếu' };
+
+type DetailAction = keyof typeof detailLabels;
+
+function TicketActionForm({ ticket, action, api, token, busy, error, onClose, onSubmit }: {
+  ticket: StationTicket;
+  action: DetailAction;
+  api: Props['api'];
   token: string;
-  branchId: string;
-};
+  busy: boolean;
+  error: string;
+  onClose: () => void;
+  onSubmit: (details: StationCommandDetails) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [recipients, setRecipients] = useState<Array<{ id: string; name: string }> | null>(null);
+  const [recipientError, setRecipientError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const [lineIndex, setLineIndex] = useState(0);
+  const [reason, setReason] = useState('');
+  const validRecipients = recipients?.filter((recipient) => recipient.id !== ticket.handover?.recipientId);
 
-const statusLabels: Record<TicketStatus, { label: string; tone: string }> = {
-  NEW: { label: 'Đơn mới', tone: 'new' },
-  ACCEPTED: { label: 'Đã nhận', tone: 'accepted' },
-  PREPARING: { label: 'Đang chế biến', tone: 'preparing' },
-  READY: { label: 'Chờ bưng món', tone: 'ready' },
-  PICKED_UP: { label: 'Đang bưng', tone: 'pickup' },
-  SERVED: { label: 'Đã phục vụ', tone: 'served' },
-  DELAYED: { label: 'Bị trễ', tone: 'delayed' },
-  REJECTED: { label: 'Từ chối', tone: 'rejected' },
-  CANCELLED: { label: 'Đã hủy', tone: 'cancelled' }
-};
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => {
+    if (action !== 'handover') return;
+    let current = true;
 
-type ElapsedDisplay = {
-  text: string;
-  alertLevel: 'normal' | 'warning' | 'urgent';
-};
+    api.stationRecipients(token, ticket.stationCode, ticket.branchId).then((people) => {
+      if (current) setRecipients(people);
+    }).catch(() => {
+      if (current) setRecipientError('Không tải được nhân viên tại trạm.');
+    });
 
-function formatElapsedMinutes(createdAt: string): ElapsedDisplay {
-  const diffMinutes = Math.floor((Date.now() - new Date(createdAt).getTime()) / 60000);
+    return () => { current = false; };
+  }, [action, api, attempt, ticket.branchId, ticket.stationCode, token]);
 
-  if (diffMinutes < 1) return { text: '< 1 phút', alertLevel: 'normal' };
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const details = { reason: reason.trim() };
 
-  if (diffMinutes < 10) return { text: `${diffMinutes} phút`, alertLevel: 'normal' };
+    if (action === 'handover') return onSubmit({ ...details, recipientId: String(fields.get('recipientId')) });
 
-  if (diffMinutes < 20) return { text: `${diffMinutes} phút`, alertLevel: 'warning' };
+    if (action === 'shortage') return onSubmit({ ...details, lineIndex, quantity: Number(fields.get('quantity')) });
+    onSubmit(details);
+  }
 
-  return { text: `${diffMinutes} phút (QUÁ GIỜ)`, alertLevel: 'urgent' };
+  return <dialog ref={dialog} className="station-dialog" aria-labelledby="station-action-title"
+    onCancel={(event) => { event.preventDefault();
+
+ if (!busy) onClose(); }}>
+    <form onSubmit={submit}>
+      <header><h2 id="station-action-title">{detailLabels[action]}</h2><p>{ticket.tableLabel} · Lượt {ticket.roundNumber}</p></header>
+      {action === 'handover' && <label>Người nhận
+        <select name="recipientId" required disabled={!validRecipients?.length} defaultValue="">
+          <option value="">{recipients ? 'Chọn nhân viên' : 'Đang tải nhân viên…'}</option>
+          {validRecipients?.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
+        </select>
+      </label>}
+      {recipientError && <div role="alert">{recipientError} <button type="button" className="button button-secondary" onClick={() => {
+        setRecipientError(''); setAttempt(attempt + 1);
+      }}>Thử lại</button></div>}
+      {validRecipients?.length === 0 && <p>Chưa có người nhận khác được phân công tại trạm.</p>}
+      {action === 'shortage' && <>
+        <label>Dòng món<select value={lineIndex} onChange={(event) => setLineIndex(Number(event.target.value))}>
+          {ticket.lines.map((line, index) => <option key={index} value={index}>{line.quantity} × {line.itemName}{line.guestNote ? ` · ${line.guestNote}` : ''}</option>)}
+        </select></label>
+        <label>Số phần thiếu<input key={lineIndex} name="quantity" type="number" required min={1} max={ticket.lines[lineIndex]?.quantity} defaultValue={1} /></label>
+      </>}
+      <label>{action === 'handover' ? 'Ghi chú bàn giao' : 'Lý do'}<textarea value={reason} onChange={(event) => setReason(event.target.value)} required maxLength={200} rows={3} /></label>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <footer className="button-row">
+        <button type="button" className="button button-secondary" disabled={busy} onClick={onClose}>Hủy</button>
+        <button className="button button-primary" disabled={busy || !reason.trim() || (action === 'handover' && !validRecipients?.length)}>
+          {busy ? 'Đang lưu…' : detailLabels[action]}
+        </button>
+      </footer>
+    </form>
+  </dialog>;
 }
 
-export function StationKdsPanel({ api, token, branchId }: Props) {
-  const [station, setStation] = useState<StationCode>('KITCHEN');
-  const [tickets, setTickets] = useState<StationTicket[]>([]);
-  const [filter, setFilter] = useState<'ACTIVE' | 'NEW' | 'PREPARING' | 'READY' | 'DELAYED_REJECTED'>('ACTIVE');
-  const [loading, setLoading] = useState(true);
+function StationBoard({ api, token, branchId, station }: Props & { station: StationCode }) {
+  const [tickets, setTickets] = useState<StationTicket[] | null>(null);
+  const [filter, setFilter] = useState(0);
+  const [asOf, setAsOf] = useState('');
   const [error, setError] = useState('');
   const [busyId, setBusyId] = useState('');
-  const [reasonModal, setReasonModal] = useState<{ ticketId: string; command: 'delay' | 'reject'; title: string } | null>(null);
-  const [reasonInput, setReasonInput] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [detail, setDetail] = useState<{ ticket: StationTicket; action: DetailAction } | null>(null);
+  const retry = useRef<{ fingerprint: string; key: string } | undefined>(undefined);
+  const revision = useRef(0);
 
   const refresh = useCallback(async () => {
+    const request = ++revision.current;
+
     try {
-      const data = await api.stationTickets(token, station, branchId);
-      setTickets(data);
+      const rows = await api.stationTickets(token, station, branchId);
+
+      if (request !== revision.current) return;
+      setTickets(rows);
+      setAsOf(new Date().toLocaleTimeString('vi-VN'));
       setError('');
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Không tải được danh sách vé trạm.');
-    } finally {
-      setLoading(false);
+      if (request === revision.current) setError(caught instanceof Error ? caught.message : 'Không tải được phiếu.');
     }
-  }, [api, token, station, branchId]);
+  }, [api, branchId, station, token]);
 
   useEffect(() => {
-    setLoading(true);
     void refresh();
-    const interval = window.setInterval(() => void refresh(), 10000);
+    const timer = window.setInterval(() => void refresh(), 10000);
 
-    return () => window.clearInterval(interval);
+    return () => { window.clearInterval(timer); revision.current += 1; };
   }, [refresh]);
 
-  async function handleCommand(ticketId: string, command: 'accept' | 'start' | 'ready' | 'delay' | 'reject' | 'pick-up' | 'serve', reason?: string) {
-    setBusyId(ticketId);
-    setError('');
+  async function submit(ticket: StationTicket, command: StationCommand, details?: StationCommandDetails) {
+    const fingerprint = JSON.stringify([ticket.id, command, details]);
+    const key = retry.current?.fingerprint === fingerprint ? retry.current.key : crypto.randomUUID();
+    retry.current = { fingerprint, key };
+    setBusyId(ticket.id);
+    setActionError('');
 
     try {
-      const updated = await api.commandTicket(token, ticketId, command, reason);
-      setTickets((current) => current.map((item) => (item.id === ticketId ? updated : item)));
-
-      if (reasonModal) {
-        setReasonModal(null);
-        setReasonInput('');
-      }
+      await api.commandTicket(token, ticket.id, command, details, key);
+      retry.current = undefined;
+      setDetail(null);
+      await refresh();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Thao tác không thành công.');
+      setActionError(caught instanceof Error ? caught.message : 'Không lưu được thao tác. Thử lại.');
     } finally {
       setBusyId('');
     }
   }
 
-  const activeTickets = tickets.filter((t) => ['NEW', 'ACCEPTED', 'PREPARING'].includes(t.status));
-  const newTickets = tickets.filter((t) => t.status === 'NEW');
-  const preparingTickets = tickets.filter((t) => ['ACCEPTED', 'PREPARING'].includes(t.status));
-  const readyTickets = tickets.filter((t) => t.status === 'READY');
-  const exceptionTickets = tickets.filter((t) => ['DELAYED', 'REJECTED'].includes(t.status));
+  const displayed = tickets?.filter((ticket) => filters[filter].statuses.includes(ticket.status)) ?? [];
 
-  const displayedTickets = tickets.filter((t) => {
-    if (filter === 'ACTIVE') return ['NEW', 'ACCEPTED', 'PREPARING', 'DELAYED'].includes(t.status);
-
-    if (filter === 'NEW') return t.status === 'NEW';
-
-    if (filter === 'PREPARING') return ['ACCEPTED', 'PREPARING'].includes(t.status);
-
-    if (filter === 'READY') return t.status === 'READY';
-
-    if (filter === 'DELAYED_REJECTED') return ['DELAYED', 'REJECTED'].includes(t.status);
-
-    return true;
-  });
-
-  return (
-    <section className="operations-view kds-view" aria-labelledby="kds-title">
-      <header className="view-header">
-        <div>
-          <span className="micro-label">KDS · KITCHEN &amp; BAR DISPLAY SYSTEM</span>
-          <h1 id="kds-title">Màn hình điều phối trạm</h1>
-          <p>Tự động phân luồng đồ ăn sang Bếp và đồ uống sang Quầy Bar. Đo lường SLA chế biến theo thời gian thực.</p>
-        </div>
-        <div className="view-summary">
-          <span className="live-status"><i />{loading ? 'Đang cập nhật' : 'Tự động đồng bộ (10s)'}</span>
-          <strong>{activeTickets.length}</strong>
-          <span>đơn đang làm</span>
-        </div>
-      </header>
-
-      {/* Switcher Bếp / Bar */}
-      <div className="kds-station-switcher" role="tablist" aria-label="Chọn trạm">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={station === 'KITCHEN'}
-          className={`kds-station-btn ${station === 'KITCHEN' ? 'active' : ''}`}
-          onClick={() => setStation('KITCHEN')}
-        >
-          🍳 Bếp (Kitchen)
-          {station === 'KITCHEN' && <span className="kds-count-pill">{activeTickets.length}</span>}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={station === 'BAR'}
-          className={`kds-station-btn ${station === 'BAR' ? 'active' : ''}`}
-          onClick={() => setStation('BAR')}
-        >
-          🍸 Quầy Bar (Beverages)
-          {station === 'BAR' && <span className="kds-count-pill">{activeTickets.length}</span>}
-        </button>
+  return <>
+    <div className="kds-filter-bar">
+      <div className="button-row" aria-label="Lọc phiếu">
+        {filters.map((item, index) => <button key={item.name} className="button button-secondary" aria-pressed={filter === index}
+          onClick={() => setFilter(index)}>{item.name}{tickets && ` (${tickets.filter((ticket) => item.statuses.includes(ticket.status)).length})`}</button>)}
       </div>
+      <button className="button button-secondary" onClick={() => void refresh()}>Làm mới</button>
+    </div>
+    <p className="kds-freshness" role="status">{error ? (asOf ? `Dữ liệu có thể đã cũ · cập nhật lúc ${asOf}` : 'Không tải được phiếu') :
+      asOf ? `Cập nhật lúc ${asOf}` : 'Đang tải phiếu…'}</p>
+    {error && <p className="form-error" role="alert">{error}</p>}
+    {actionError && !detail && <p className="form-error" role="alert">{actionError}</p>}
+    <div className="kds-grid">
+      {displayed.map((ticket) => {
+        const primary = nextAction[ticket.status];
+        const busy = Boolean(busyId);
+        const shortage = ticket.shortage;
 
-      {/* Filter Tabs */}
-      <div className="kds-filter-bar">
-        <div className="button-row">
-          <button
-            type="button"
-            className={`button ${filter === 'ACTIVE' ? 'button-primary' : 'button-secondary'}`}
-            onClick={() => setFilter('ACTIVE')}
-          >
-            Đang hoạt động ({activeTickets.length + exceptionTickets.filter((t) => t.status === 'DELAYED').length})
-          </button>
-          <button
-            type="button"
-            className={`button ${filter === 'NEW' ? 'button-primary' : 'button-secondary'}`}
-            onClick={() => setFilter('NEW')}
-          >
-            Đơn mới ({newTickets.length})
-          </button>
-          <button
-            type="button"
-            className={`button ${filter === 'PREPARING' ? 'button-primary' : 'button-secondary'}`}
-            onClick={() => setFilter('PREPARING')}
-          >
-            Đang nấu/pha ({preparingTickets.length})
-          </button>
-          <button
-            type="button"
-            className={`button ${filter === 'READY' ? 'button-primary' : 'button-secondary'}`}
-            onClick={() => setFilter('READY')}
-          >
-            Chờ bưng ({readyTickets.length})
-          </button>
-          <button
-            type="button"
-            className={`button ${filter === 'DELAYED_REJECTED' ? 'button-primary' : 'button-secondary'}`}
-            onClick={() => setFilter('DELAYED_REJECTED')}
-          >
-            Báo trễ / Lỗi ({exceptionTickets.length})
-          </button>
-        </div>
-        <button type="button" className="button button-secondary" onClick={() => void refresh()}>
-          Làm mới
-        </button>
-      </div>
-
-      {error && <p className="form-error" role="alert">{error}</p>}
-
-      {/* Grid of KDS Ticket Cards */}
-      <div className="kds-grid" aria-live="polite">
-        {displayedTickets.map((ticket) => {
-          const timer = formatElapsedMinutes(ticket.createdAt);
-          const isBusy = busyId === ticket.id;
-
-          return (
-            <article key={ticket.id} className={`kds-card kds-status-${statusLabels[ticket.status].tone}`}>
-              <header className="kds-card-header">
-                <div>
-                  <strong className="kds-table-badge">{ticket.tableLabel}</strong>
-                  <span className="kds-round-badge">Round {ticket.roundNumber}</span>
-                </div>
-                <div className="kds-card-meta">
-                  <span className={`kds-timer kds-timer-${timer.alertLevel}`}>⏱ {timer.text}</span>
-                  <span className={`status-badge status-${statusLabels[ticket.status].tone}`}>
-                    {statusLabels[ticket.status].label}
-                  </span>
-                </div>
-              </header>
-
-              {/* Course policy indicator */}
-              <div className="kds-course-bar">
-                {ticket.coursePolicy === 'SERVE_TOGETHER' ? (
-                  <span className="kds-course-badge kds-course-together">⚠️ Ra cùng lúc (Serve Together)</span>
-                ) : (
-                  <span className="kds-course-badge kds-course-ready">✓ Ra khi sẵn sàng (As Ready)</span>
-                )}
-              </div>
-
-              {/* Lines / Items */}
-              <ul className="kds-item-list">
-                {ticket.lines.map((line, idx) => (
-                  <li key={`${line.menuItemId}-${idx}`} className="kds-item-row">
-                    <div className="kds-item-main">
-                      <strong className="kds-item-qty">{line.quantity}×</strong>
-                      <span className="kds-item-name">{line.itemName}</span>
-                    </div>
-
-                    {/* Allergen Warning Banner */}
-                    {line.allergenNote && (
-                      <div className="kds-allergen-alert" role="alert">
-                        <strong>⚠️ CẢNH BÁO DỊ ỨNG:</strong> {line.allergenNote}
-                      </div>
-                    )}
-
-                    {/* Guest Note */}
-                    {line.guestNote && (
-                      <p className="kds-guest-note">
-                        <em>Ghi chú:</em> {line.guestNote}
-                      </p>
-                    )}
-                  </li>
-                ))}
-              </ul>
-
-              {/* Exception Reasons */}
-              {ticket.status === 'DELAYED' && ticket.delayReason && (
-                <div className="kds-exception-box kds-box-delay">
-                  <strong>Bị trễ:</strong> {ticket.delayReason}
-                </div>
-              )}
-              {ticket.status === 'REJECTED' && ticket.rejectReason && (
-                <div className="kds-exception-box kds-box-reject">
-                  <strong>Đã từ chối:</strong> {ticket.rejectReason}
-                </div>
-              )}
-
-              {/* Action Buttons */}
-              <footer className="kds-card-actions">
-                {ticket.status === 'NEW' && (
-                  <button
-                    type="button"
-                    className="button button-primary kds-action-btn"
-                    disabled={isBusy}
-                    onClick={() => void handleCommand(ticket.id, 'accept')}
-                  >
-                    {isBusy ? 'Đang nhận…' : 'Nhận vé (Accept)'}
-                  </button>
-                )}
-
-                {ticket.status === 'ACCEPTED' && (
-                  <button
-                    type="button"
-                    className="button button-primary kds-action-btn kds-btn-start"
-                    disabled={isBusy}
-                    onClick={() => void handleCommand(ticket.id, 'start')}
-                  >
-                    {isBusy ? 'Đang cập nhật…' : 'Bắt đầu nấu (Start)'}
-                  </button>
-                )}
-
-                {ticket.status === 'PREPARING' && (
-                  <button
-                    type="button"
-                    className="button button-primary kds-action-btn kds-btn-ready"
-                    disabled={isBusy}
-                    onClick={() => void handleCommand(ticket.id, 'ready')}
-                  >
-                    {isBusy ? 'Đang xử lý…' : 'Hoàn tất ra món (Ready)'}
-                  </button>
-                )}
-
-                {ticket.status === 'DELAYED' && (
-                  <>
-                    <button
-                      type="button"
-                      className="button button-primary kds-action-btn"
-                      disabled={isBusy}
-                      onClick={() => void handleCommand(ticket.id, 'start')}
-                    >
-                      Tiếp tục nấu
-                    </button>
-                    <button
-                      type="button"
-                      className="button button-primary kds-action-btn kds-btn-ready"
-                      disabled={isBusy}
-                      onClick={() => void handleCommand(ticket.id, 'ready')}
-                    >
-                      Hoàn tất ra món (Ready)
-                    </button>
-                  </>
-                )}
-
-                {/* Delay & Reject options */}
-                {['NEW', 'ACCEPTED', 'PREPARING', 'DELAYED'].includes(ticket.status) && (
-                  <div className="kds-secondary-actions">
-                    {['NEW', 'ACCEPTED', 'PREPARING'].includes(ticket.status) && (
-                      <button
-                        type="button"
-                        className="button button-secondary"
-                        disabled={isBusy}
-                        onClick={() => setReasonModal({ ticketId: ticket.id, command: 'delay', title: 'Báo trễ món' })}
-                      >
-                        Báo trễ
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="button button-secondary kds-btn-danger"
-                      disabled={isBusy}
-                      onClick={() => setReasonModal({ ticketId: ticket.id, command: 'reject', title: 'Từ chối làm món' })}
-                    >
-                      Từ chối
-                    </button>
-                  </div>
-                )}
-              </footer>
-            </article>
-          );
-        })}
-      </div>
-
-      {!displayedTickets.length && (
-        <div className="empty-state">
-          <strong>Không có vé trạm nào</strong>
-          <span>Các order được gửi sẽ xuất hiện tức thì tại đây.</span>
-        </div>
-      )}
-
-      {/* Modal nhập lý do trễ hoặc từ chối */}
-      {reasonModal && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true">
-          <div className="modal-card">
-            <h3>{reasonModal.title}</h3>
-            <p>Vui lòng ghi rõ lý do để tạo tín hiệu nghiệp vụ đến Server và Quản lý.</p>
-            <label className="input-field">
-              <span>Lý do</span>
-              <input
-                autoFocus
-                value={reasonInput}
-                onChange={(e) => setReasonInput(e.target.value)}
-                placeholder={reasonModal.command === 'delay' ? 'Ví dụ: Hết gas, đông khách đột xuất' : 'Ví dụ: Hết nguyên liệu tươi'}
-                maxLength={200}
-              />
-            </label>
-            <div className="button-row">
-              <button
-                type="button"
-                className="button button-primary"
-                disabled={!reasonInput.trim() || Boolean(busyId)}
-                onClick={() => void handleCommand(reasonModal.ticketId, reasonModal.command, reasonInput)}
-              >
-                Xác nhận
-              </button>
-              <button
-                type="button"
-                className="button button-secondary"
-                onClick={() => {
-                  setReasonModal(null);
-                  setReasonInput('');
-                }}
-              >
-                Hủy
-              </button>
+        return <article key={ticket.id} className="kds-card" aria-label={`${ticket.tableLabel}, lượt ${ticket.roundNumber}`}>
+          <header className="kds-card-header">
+            <div><h2>{ticket.tableLabel}</h2><p>Lượt {ticket.roundNumber}{ticket.coursePolicy === 'SERVE_TOGETHER' && ' · Ra cùng lúc'}</p></div>
+            <div className="kds-card-meta">
+              <strong>{statuses[ticket.status]}</strong>
+              <time dateTime={ticket.createdAt}>{new Date(ticket.createdAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}</time>
             </div>
-          </div>
-        </div>
-      )}
-    </section>
-  );
+          </header>
+          <ul className="kds-item-list">{ticket.lines.map((line, index) => <li key={index} className="kds-item-row">
+            <strong>{line.quantity} × {line.itemName}</strong>
+            {(line.modifierLabels ?? line.modifierOptionIds)?.map((modifier) => <p className="kds-guest-note" key={modifier}>{modifier}</p>)}
+            {line.allergenNote && <p className="kds-allergen-alert">Dị ứng · {line.allergenNote}</p>}
+            {line.guestNote && <p className="kds-guest-note">{line.guestNote}</p>}
+          </li>)}</ul>
+          {ticket.handover && <p className="kds-guest-note"><strong>Phụ trách · {ticket.handover.recipientName}</strong><br />{ticket.handover.reason}</p>}
+          {ticket.status === 'DELAYED' && <p className="kds-exception-box kds-box-delay">
+            {shortage?.at === ticket.delayedAt && shortage
+              ? `Thiếu ${shortage.quantity} × ${ticket.lines[shortage.lineIndex]?.itemName} · ${shortage.reason}` : ticket.delayReason}
+          </p>}
+          {ticket.status === 'REJECTED' && <p className="kds-exception-box kds-box-reject">{ticket.rejectReason}</p>}
+          {primary && <footer className="kds-card-actions">
+            <button className="button button-primary" disabled={busy || Boolean(error)} onClick={() => void submit(ticket, primary.command)}>
+              {busyId === ticket.id ? 'Đang lưu…' : primary.label}
+            </button>
+            <details><summary>Thao tác khác</summary><div className="button-row">
+              {(['delay', 'shortage', 'handover', 'reject'] as const).map((action) => {
+                if ((action === 'delay' && ticket.status === 'DELAYED') || (action === 'handover' && ticket.status === 'NEW')) return null;
+
+                return <button key={action} className="button button-secondary" disabled={busy || Boolean(error)} onClick={() => {
+                  setActionError(''); setDetail({ action, ticket });
+                }}>{detailLabels[action]}</button>;
+              })}
+            </div></details>
+          </footer>}
+        </article>;
+      })}
+    </div>
+    {tickets && !displayed.length && !error && <p className="empty-state">Không có phiếu trong mục này.</p>}
+    {detail && <TicketActionForm {...detail} api={api} token={token} busy={Boolean(busyId)} error={actionError}
+      onClose={() => { setDetail(null); setActionError(''); }} onSubmit={(details) => void submit(detail.ticket, detail.action, details)} />}
+  </>;
+}
+
+export function StationKdsPanel({ roles, ...props }: Props & { roles: string[] }) {
+  const allStations = roles.some((role) => ['OWNER', 'ADMIN', 'MANAGER'].includes(role));
+  const stations = (['KITCHEN', 'BAR'] as const).filter((item) => allStations || roles.includes(item));
+  const [station, setStation] = useState<StationCode>(stations[0] ?? 'KITCHEN');
+
+  return <section className="operations-view kds-view" aria-labelledby="kds-title">
+    <header className="workspace-heading"><h1 id="kds-title">Bếp và quầy bar</h1>
+      {stations.length > 1 && <div className="button-row" aria-label="Chọn trạm">
+        {stations.map((item) => <button key={item} className="button button-secondary" aria-pressed={station === item}
+          onClick={() => setStation(item)}>{stationNames[item]}</button>)}
+      </div>}
+    </header>
+    <StationBoard key={`${props.branchId}:${station}`} {...props} station={station} />
+  </section>;
 }

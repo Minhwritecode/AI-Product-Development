@@ -41,8 +41,8 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   const operationsRepository = options.operationsRepository ?? createMemoryOperationsRepository();
   const fohRepository = options.fohRepository ?? createMemoryFohRepository();
   const floorRepository = options.floorRepository ?? createMemoryFloorRepository();
-  const orderRepository = options.orderRepository ?? createMemoryOrderRepository();
-  const stationRepository = options.stationRepository ?? createMemoryStationRepository();
+  const stationRepository = options.stationRepository ?? createMemoryStationRepository(operationsRepository);
+  const orderRepository = options.orderRepository ?? createMemoryOrderRepository(stationRepository);
   const jwtSecret = options.jwtSecret ?? process.env.JWT_SECRET ?? 'luminex-local-development-secret';
 
   app.register(cors, { origin: true });

@@ -19,6 +19,7 @@ export type TicketLine = {
   itemName: string;
   quantity: number;
   modifierOptionIds?: string[];
+  modifierLabels?: string[];
   allergenNote?: string;
   guestNote?: string;
   stationCode: StationCode;
@@ -43,21 +44,29 @@ export type StationTicket = {
   pickedUpAt?: string;
   servedBy?: string;
   servedAt?: string;
+  readyAt?: string;
+  waitingFor?: StationCode[];
+  handover?: { recipientId: string; recipientName: string; actorId: string; at: string; reason: string };
+  shortage?: { lineIndex: number; quantity: number; reason: string; actorId: string; at: string };
   delayedAt?: string;
   delayReason?: string;
   rejectedAt?: string;
   rejectReason?: string;
 };
 
+export type StationCommand =
+  | { action: 'accept' | 'start' | 'ready' | 'pick-up' | 'serve' }
+  | { action: 'delay' | 'reject'; reason: string }
+  | { action: 'shortage'; reason: string; lineIndex: number; quantity: number }
+  | { action: 'handover'; reason: string; recipientId: string };
+
+export type StationRecipient = { id: string; name: string };
+
 export type StationRepository = {
-  listTickets(actor: Actor, branchId: string, stationCode?: StationCode, status?: TicketStatus): Promise<StationTicket[]>;
+  listTickets(actor: Actor, branchId: string, stationCode: StationCode, status?: TicketStatus): Promise<StationTicket[]>;
+  listRecipients(actor: Actor, branchId: string, stationCode: StationCode): Promise<StationRecipient[]>;
   servingQueue(actor: Actor, branchId: string): Promise<StationTicket[]>;
-  accept(actor: Actor, ticketId: string, key: string, requestId: string): Promise<StationTicket>;
-  start(actor: Actor, ticketId: string, key: string, requestId: string): Promise<StationTicket>;
-  ready(actor: Actor, ticketId: string, key: string, requestId: string): Promise<StationTicket>;
-  delay(actor: Actor, ticketId: string, reason: string, key: string, requestId: string): Promise<StationTicket>;
-  reject(actor: Actor, ticketId: string, reason: string, key: string, requestId: string): Promise<StationTicket>;
-  pickup(actor: Actor, ticketId: string, key: string, requestId: string): Promise<StationTicket>;
-  serve(actor: Actor, ticketId: string, key: string, requestId: string): Promise<StationTicket>;
+  command(actor: Actor, ticketId: string, command: StationCommand, key: string, requestId: string): Promise<StationTicket>;
+  readLocalTicketStatuses?(orderId: string): TicketStatus[];
   createTicketDirect?(ticket: StationTicket): void;
 };

@@ -53,3 +53,22 @@ Client gửi `Idempotency-Key` cho goods receipt confirm, shipment confirm và f
 - Notification delivery is asynchronous; source command returns business result independently from delivery result. Delivery status is read through a separate resource.
 - Import/POS event failures return a stable error code and create a quarantine record with replay metadata; replay uses the original external event ID.
 - Export endpoints enforce the same branch/role scope as dashboard queries and include `as_of`, timezone and source identifiers.
+
+## Station exception delivery · F-13 / F-20
+
+External delivery is optional. Configure `STATION_NOTIFICATION_URL` (HTTPS) and
+`STATION_NOTIFICATION_TOKEN` (at least 24 characters) to enable the PostgreSQL
+outbox worker. The gateway receives `eventId`, `branchId`, `eventType` and
+`audienceRoles` in a bearer-authenticated POST. Route to active Server/Manager
+recipients for the given branch. Deduplicate deliveries by `Idempotency-Key`
+and return `{"eventId":"<same id>","deliveryStatus":"DELIVERED"}` only after
+confirmation from the configured delivery channel. Repeated requests may
+retrieve the latest receipt for the same event. HTTP acceptance alone leaves
+the event pending. The payload contains no guest details, staff notes or
+payment data.
+
+Operators can inspect `notification_events.status`, `attempts`,
+`next_attempt_at`, `delivered_at` and `delivery_error`. After eight attempts,
+unconfirmed events move to `FAILED`. The inbox and station ticket remain
+available throughout. Device confirmation requires a configured gateway that
+verifies receipt for the target recipients.

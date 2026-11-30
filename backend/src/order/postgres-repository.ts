@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { assert, assertBranchScope, assertPermission } from '../platform/errors.js';
 import type { Order, OrderRepository } from './types.js';
+import type { TicketStatus } from '../station/types.js';
+import { guestRoundStatus } from './guest-status.js';
 import { issueTableToken, verifyTableToken } from './table-token.js';
 
 type OrderRow = { id: string; branch_id: string; service_session_id: string; status: Order['status']; round_number: number; course_policy: Order['coursePolicy'] };
@@ -14,6 +16,7 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
 
     try {
       await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify([command, key])]);
       const previous = await client.query<{ response: T }>('SELECT response FROM guest_idempotency_records WHERE idempotency_key=$1 AND command=$2', [key, command]);
 
       if (previous.rowCount) {
@@ -85,7 +88,7 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
         const order = found.rows[0];
         assertBranchScope(actor, order.branch_id);
         assert(order.status === 'DRAFT', 'CONFLICT', 'Only draft orders can be changed', 409);
-        await client.query('DELETE FROM order_lines WHERE order_id=$1', [orderId]);
+        await client.query('DELETE FROM order_lines WHERE order_id=$1 ORDER BY id', [orderId]);
         await writeLines(client, orderId, order.branch_id, input.lines);
         await client.query('UPDATE orders SET course_policy=$2 WHERE id=$1', [orderId, input.coursePolicy]);
         await client.query('INSERT INTO audit_logs(branch_id,actor_id,action,entity_type,entity_id,request_id) VALUES($1,$2,$3,$4,$5,$6)', [order.branch_id, actor.id, 'ORDER_DRAFT_UPDATED', 'ORDER', orderId, requestId]);
@@ -96,18 +99,34 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
     async send(actor, orderId, key, requestId) {
       assertPermission(actor, 'queue:write');
 
-      return transaction(key, 'ORDER_SEND', async (client) => {
+      const scope = await pool.query<{ branch_id: string }>('SELECT branch_id FROM orders WHERE id=$1', [orderId]);
+      assert(scope.rows[0], 'NOT_FOUND', 'Order not found', 404);
+      assertBranchScope(actor, scope.rows[0].branch_id);
+
+      return transaction(JSON.stringify([actor.id, orderId, key]), 'ORDER_SEND', async (client) => {
         const found = await client.query<OrderRow>('SELECT id,branch_id,service_session_id,status,round_number,course_policy FROM orders WHERE id=$1 FOR UPDATE', [orderId]);
         assert(found.rowCount, 'NOT_FOUND', 'Order not found', 404); assertBranchScope(actor, found.rows[0].branch_id); assert(found.rows[0].status === 'DRAFT', 'CONFLICT', 'Only draft orders can be sent', 409);
-        const lines = await client.query<{ menu_item_id: string; item_name: string; quantity: number; modifiers: unknown; allergen_note: string | null; guest_note: string | null; station_code: 'KITCHEN' | 'BAR' }>('SELECT menu_item_id,item_name,quantity,modifiers,allergen_note,guest_note,station_code FROM order_lines WHERE order_id=$1', [orderId]);
+        const lines = await client.query<{ menu_item_id: string; item_name: string; quantity: number; modifiers: string[]; allergen_note: string | null; guest_note: string | null; station_code: 'KITCHEN' | 'BAR' }>('SELECT menu_item_id,item_name,quantity,modifiers,allergen_note,guest_note,station_code FROM order_lines WHERE order_id=$1 ORDER BY id', [orderId]);
         assert(lines.rowCount, 'CONFLICT', 'Order has no lines', 409);
         await client.query('UPDATE orders SET status=$2,sent_at=now() WHERE id=$1', [orderId, 'SENT']);
 
         const sessionTable = await client.query<{ table_label: string }>('SELECT t.label AS table_label FROM service_sessions ss JOIN restaurant_tables t ON t.id=ss.table_id WHERE ss.id=$1', [found.rows[0].service_session_id]);
         const tableLabel = sessionTable.rows[0]?.table_label ?? 'Bàn';
 
+        const modifierIds = [...new Set(lines.rows.flatMap((line) => line.modifiers))];
+
+        const options = modifierIds.length
+          ? (await client.query<{ id: string; label: string }>('SELECT id, label FROM modifier_options WHERE id = ANY($1::text[])', [modifierIds])).rows
+          : [];
+
+        const modifierLabels = new Map(options.map((option) => [option.id, option.label]));
+
         for (const stationCode of ['KITCHEN', 'BAR'] as const) {
-          const stationLines = lines.rows.filter((line) => line.station_code === stationCode);
+          const stationLines = lines.rows.filter((line) => line.station_code === stationCode).map((line) => ({
+            menuItemId: line.menu_item_id, itemName: line.item_name, quantity: line.quantity, stationCode,
+            modifierOptionIds: line.modifiers, modifierLabels: line.modifiers.map((id) => modifierLabels.get(id) ?? id),
+            allergenNote: line.allergen_note ?? undefined, guestNote: line.guest_note ?? undefined
+          }));
 
           if (!stationLines.length) continue;
           await client.query('INSERT INTO ticket_snapshots(id,order_id,branch_id,station_code,snapshot) VALUES($1,$2,$3,$4,$5)', [`ticket_${randomUUID()}`, orderId, found.rows[0].branch_id, stationCode, JSON.stringify({ orderId, serviceSessionId: found.rows[0].service_session_id, tableLabel, roundNumber: found.rows[0].round_number, coursePolicy: found.rows[0].course_policy, stationCode, lines: stationLines })]);
@@ -121,18 +140,55 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
     ,
     async issueTableToken(actor, tableId) {
       assertPermission(actor, 'queue:write');
-      const found = await pool.query<{ branch_id: string; qr_token_version: number }>('SELECT a.branch_id,t.qr_token_version FROM restaurant_tables t JOIN areas a ON a.id=t.area_id WHERE t.id=$1', [tableId]);
+
+      const found = await pool.query<{ branch_id: string; qr_token_version: number; session_id: string | null }>(
+        `SELECT a.branch_id, t.qr_token_version, session.id AS session_id
+         FROM restaurant_tables t JOIN areas a ON a.id = t.area_id
+         LEFT JOIN service_sessions session ON session.table_id = t.id AND session.branch_id = a.branch_id AND session.status = 'ACTIVE'
+         WHERE t.id = $1`, [tableId]
+      );
+
       assert(found.rowCount, 'NOT_FOUND', 'Table not found', 404); assertBranchScope(actor, found.rows[0].branch_id);
       const expiresAt = new Date(Date.now() + 8 * 60 * 60_000);
 
-      return { token: issueTableToken({ tableId, branchId: found.rows[0].branch_id, version: found.rows[0].qr_token_version, expiresAt: expiresAt.getTime() }, tokenSecret), expiresAt: expiresAt.toISOString() };
+      return { token: issueTableToken({ tableId, branchId: found.rows[0].branch_id, version: found.rows[0].qr_token_version, sessionId: found.rows[0].session_id ?? undefined, expiresAt: expiresAt.getTime() }, tokenSecret), expiresAt: expiresAt.toISOString() };
     },
+    async guestServiceStatus(token) {
+      const payload = verifyTableToken(token, tokenSecret);
+      assert(payload.sessionId, 'UNAUTHENTICATED', 'Table QR is invalid', 401);
+
+      const result = await pool.query<{ round_number: number | null; tickets: TicketStatus[] }>(
+        `SELECT recent.round_number, array_remove(array_agg(ticket.status), NULL) AS tickets
+         FROM service_sessions session
+         JOIN restaurant_tables t ON t.id = session.table_id
+         LEFT JOIN LATERAL (
+           SELECT id, round_number FROM orders
+           WHERE service_session_id = session.id AND branch_id = session.branch_id AND status = 'SENT'
+           ORDER BY round_number DESC LIMIT 20
+         ) recent ON true
+         LEFT JOIN ticket_snapshots ticket ON ticket.order_id = recent.id AND ticket.branch_id = session.branch_id
+         WHERE session.id = $1 AND session.table_id = $2 AND session.branch_id = $3
+           AND session.status = 'ACTIVE' AND t.qr_token_version = $4
+         GROUP BY recent.round_number ORDER BY recent.round_number DESC`,
+        [payload.sessionId, payload.tableId, payload.branchId, payload.version]
+      );
+
+      assert(result.rowCount, 'UNAUTHENTICATED', 'Table QR is invalid', 401);
+
+      return {
+        asOf: new Date().toISOString(),
+        rounds: result.rows.flatMap((row) => row.round_number === null
+          ? [] : [{ number: row.round_number, status: guestRoundStatus(row.tickets) }])
+      };
+    },
+
     async guestMenu(token) {
       const payload = verifyTableToken(token, tokenSecret);
       const table = await pool.query<{ id: string; label: string; qr_token_version: number }>('SELECT t.id,t.label,t.qr_token_version FROM restaurant_tables t JOIN areas a ON a.id=t.area_id WHERE t.id=$1 AND a.branch_id=$2', [payload.tableId, payload.branchId]);
       assert(table.rowCount && table.rows[0].qr_token_version === payload.version, 'UNAUTHENTICATED', 'Table QR is invalid', 401);
       const session = await pool.query<{ id: string }>('SELECT id FROM service_sessions WHERE table_id=$1 AND branch_id=$2 AND status=$3', [payload.tableId, payload.branchId, 'ACTIVE']);
       assert(session.rowCount, 'CONFLICT', 'There is no active table session', 409);
+      assert(!payload.sessionId || payload.sessionId === session.rows[0].id, 'UNAUTHENTICATED', 'Table QR is invalid', 401);
       const items = await pool.query<{ id: string; name: string; description: string; price: string; currency: string; allergen_codes: string[]; station_code: 'KITCHEN' | 'BAR' }>('SELECT mi.id,mi.name,mi.description,mi.price,mi.currency,mi.allergen_codes,mi.station_code FROM menu_items mi JOIN branches b ON b.restaurant_id=mi.restaurant_id WHERE b.id=$1 AND mi.status=$2 ORDER BY mi.name', [payload.branchId, 'PUBLISHED']);
 
       return { branchId: payload.branchId, tableId: payload.tableId, tableLabel: table.rows[0].label, serviceSessionId: session.rows[0].id, items: items.rows.map((item) => ({ id: item.id, name: item.name, description: item.description, price: Number(item.price), currency: item.currency, allergenCodes: item.allergen_codes, stationCode: item.station_code })) };

@@ -1,4 +1,5 @@
 import type { Actor } from '../platform/types.js';
+import type { GuestServiceStatus } from './guest-status.js';
 
 export type OrderLineInput = { menuItemId: string; quantity: number; modifierOptionIds?: string[]; allergenNote?: string; guestNote?: string };
 
@@ -13,6 +14,7 @@ export type OrderRepository = {
   updateDraft(actor: Actor, orderId: string, input: { coursePolicy: Order['coursePolicy']; lines: OrderLineInput[] }, key: string, requestId: string): Promise<Order>;
   send(actor: Actor, orderId: string, key: string, requestId: string): Promise<Order>;
   issueTableToken(actor: Actor, tableId: string, requestId: string): Promise<{ token: string; expiresAt: string }>;
+  guestServiceStatus(token: string): Promise<GuestServiceStatus>;
   guestMenu(token: string): Promise<GuestMenu>;
   submitGuestRequest(token: string, lines: OrderLineInput[], key: string): Promise<FohRequest>;
   listRequests(actor: Actor, branchId: string): Promise<FohRequest[]>;
