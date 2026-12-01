@@ -1,3 +1,6 @@
+import { registerDeviceRoutes } from './notifications/device-routes.js';
+import type pg from 'pg';
+import { registerInsightsRoutes } from './insights/routes.js';
 import cors from '@fastify/cors';
 import fastifyJwt from '@fastify/jwt';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
@@ -14,6 +17,7 @@ import { createMemoryOrderRepository } from './order/memory-repository.js';
 import { registerOrderRoutes } from './order/routes.js';
 import type { OrderRepository } from './order/types.js';
 import { AppError, assert } from './platform/errors.js';
+import { registerHttpHardening } from './platform/http-hardening.js';
 import { envelope } from './platform/http.js';
 import { createMemoryRepository } from './platform/memory-repository.js';
 import { registerPlatformRoutes } from './platform/routes.js';
@@ -21,6 +25,9 @@ import type { PlatformRepository } from './platform/types.js';
 import { createMemoryStationRepository } from './station/memory-repository.js';
 import { registerStationRoutes } from './station/routes.js';
 import type { StationRepository } from './station/types.js';
+
+import { registerBillingRoutes } from './billing/routes.js';
+import type { BillingRepository } from './billing/types.js';
 
 type JwtPayload = { sub: string; sid: string };
 
@@ -32,11 +39,17 @@ export type AppOptions = {
   orderRepository?: OrderRepository;
   stationRepository?: StationRepository;
   jwtSecret?: string;
+  corsOrigins?: string[];
+  trustOneProxy?: boolean;
+  devicePushEnabled?: boolean;
+  insightsPool?: pg.Pool;
+  billingRepository?: BillingRepository;
+  paymentGatewaySecret?: string;
   databaseStatus?: () => Promise<'ok' | 'unavailable' | 'not-configured'>;
 };
 
 export function buildApp(options: AppOptions = {}): FastifyInstance {
-  const app = Fastify({ logger: true, requestIdHeader: 'x-request-id' });
+  const app = Fastify({ logger: true, disableRequestLogging: true, bodyLimit: 262144, trustProxy: options.trustOneProxy ? (_address, hop) => hop === 0 : false });
   const repository = options.repository ?? createMemoryRepository();
   const operationsRepository = options.operationsRepository ?? createMemoryOperationsRepository();
   const fohRepository = options.fohRepository ?? createMemoryFohRepository();
@@ -45,7 +58,8 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   const orderRepository = options.orderRepository ?? createMemoryOrderRepository(stationRepository);
   const jwtSecret = options.jwtSecret ?? process.env.JWT_SECRET ?? 'luminex-local-development-secret';
 
-  app.register(cors, { origin: true });
+  app.register(cors, { origin: options.corsOrigins ?? true });
+  registerHttpHardening(app);
   app.register(fastifyJwt, { secret: jwtSecret });
 
   app.setErrorHandler((error, request, reply) => {
@@ -57,7 +71,12 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
       return reply.code(422).send({ data: null, meta: { requestId: request.id }, error: { code: 'VALIDATION_ERROR', message: 'Request validation failed', fields: {} } });
     }
 
-    request.log.error(error);
+    if (error instanceof Error && 'statusCode' in error && error.statusCode === 413) {
+      return reply.code(413).send({ data: null, meta: { requestId: request.id },
+        error: { code: 'PAYLOAD_TOO_LARGE', message: 'Dữ liệu gửi lên vượt giới hạn.', fields: {} } });
+    }
+
+    request.log.error({ errorType: error instanceof Error ? error.name : 'UnknownError', route: request.routeOptions.url ?? 'unmatched' }, 'request failed');
 
     return reply.code(500).send({ data: null, meta: { requestId: request.id }, error: { code: 'INTERNAL_ERROR', message: 'Unexpected server error', fields: {} } });
   });
@@ -98,6 +117,13 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   registerFloorRoutes(app, floorRepository, authenticate);
   registerOrderRoutes(app, orderRepository, authenticate, stationRepository);
   registerStationRoutes(app, stationRepository, authenticate);
+
+  if (options.billingRepository) registerBillingRoutes(app, options.billingRepository, authenticate, options.paymentGatewaySecret);
+
+  if (options.insightsPool) {
+    registerInsightsRoutes(app, options.insightsPool, authenticate);
+    registerDeviceRoutes(app, options.insightsPool, authenticate, options.devicePushEnabled ?? false);
+  }
 
   return app;
 }

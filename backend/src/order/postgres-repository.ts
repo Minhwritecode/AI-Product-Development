@@ -1,3 +1,5 @@
+import { replayIdentity, commandFingerprint } from '../platform/replay-identity.js';
+import { snapshotOrderRecipes } from '../insights/recipe-snapshot.js';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { assert, assertBranchScope, assertPermission } from '../platform/errors.js';
@@ -11,26 +13,36 @@ type OrderRow = { id: string; branch_id: string; service_session_id: string; sta
 type ItemRow = { id: string; name: string; price: string; currency: string; station_code: 'KITCHEN' | 'BAR'; status: string };
 
 export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'luminex-local-development-secret'): OrderRepository {
-  async function transaction<T>(key: string, command: string, work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+  async function transaction<T>(subject: string, key: string, command: string, inputJson: string, work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
     const client = await pool.connect();
+    const identity = replayIdentity('order', subject, key);
+    const fingerprint = commandFingerprint(command, inputJson);
 
     try {
       await client.query('BEGIN');
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify([command, key])]);
-      const previous = await client.query<{ response: T }>('SELECT response FROM guest_idempotency_records WHERE idempotency_key=$1 AND command=$2', [key, command]);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [identity]);
+      const previous = await client.query<{ command: string; response: T }>('SELECT command,response FROM guest_idempotency_records WHERE idempotency_key=$1', [identity]);
 
-      if (previous.rowCount) {
+      if (previous.rows[0]) {
+        assert(previous.rows[0].command === fingerprint, 'CONFLICT', 'Idempotency-Key đã dùng cho lệnh khác', 409);
         await client.query('COMMIT');
 
         return previous.rows[0].response;
       }
 
       const result = await work(client);
-      await client.query('INSERT INTO guest_idempotency_records(idempotency_key,command,response) VALUES($1,$2,$3)', [key, command, JSON.stringify(result)]);
+      await client.query('INSERT INTO guest_idempotency_records(idempotency_key,command,response) VALUES($1,$2,$3)', [identity, fingerprint, JSON.stringify(result)]);
       await client.query('COMMIT');
 
       return result;
     } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+  }
+
+  async function resourceBranch(resource: 'orders' | 'foh_requests', id: string) {
+    const row = await pool.query<{ branch_id: string }>(`SELECT branch_id FROM ${resource} WHERE id=$1`, [id]);
+    assert(row.rows[0], 'NOT_FOUND', 'Không tìm thấy dữ liệu món', 404);
+
+    return row.rows[0].branch_id;
   }
 
   async function readOrder(client: pg.PoolClient, id: string): Promise<Order> {
@@ -42,6 +54,24 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
     return { id: row.id, branchId: row.branch_id, serviceSessionId: row.service_session_id, status: row.status, roundNumber: row.round_number, coursePolicy: row.course_policy, lines: lines.rows.map((line) => ({ menuItemId: line.menu_item_id, quantity: line.quantity, modifierOptionIds: line.modifiers, allergenNote: line.allergen_note ?? undefined, guestNote: line.guest_note ?? undefined, itemName: line.item_name, unitPrice: Number(line.unit_price), currency: line.currency, stationCode: line.station_code })) };
   }
 
+  async function assertSessionOrdering(client: pg.PoolClient, sessionId: string, branchId: string) {
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`billing:${branchId}`]);
+
+    const period = await client.query(
+      `SELECT 1 FROM billing_day_closes closed JOIN branches b ON b.id=closed.branch_id
+       WHERE closed.branch_id=$1 AND closed.business_date=(now() AT TIME ZONE b.timezone)::date
+         AND (closed.scope='BRANCH' OR closed.scope=(
+           SELECT CASE WHEN count(*)=1 THEN min(id) END FROM shifts
+           WHERE branch_id=b.id AND status='OPEN' AND now()>=starts_at AND now()<ends_at))`, [branchId]
+    );
+
+    assert(!period.rowCount, 'PERIOD_CLOSED', 'Kỳ vận hành đã chốt', 409);
+    const session = await client.query<{ status: string }>('SELECT status FROM service_sessions WHERE id=$1 AND branch_id=$2 FOR UPDATE', [sessionId, branchId]);
+    assert(session.rows[0]?.status === 'ACTIVE', 'CONFLICT', 'Phiên phục vụ đã kết thúc', 409);
+    const bill = await client.query("SELECT 1 FROM bills WHERE session_id=$1 AND status <> 'VOIDED'", [sessionId]);
+    assert(!bill.rowCount, 'CONFLICT', 'Bàn đã mở bill. Liên hệ thu ngân để xử lý món gọi thêm.', 409);
+  }
+
   async function writeLines(client: pg.PoolClient, orderId: string, branchId: string, lines: import('./types.js').OrderLineInput[]) {
     assert(lines.length > 0, 'VALIDATION_ERROR', 'At least one order line is required');
 
@@ -51,13 +81,21 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
       assert(item.rowCount && item.rows[0].status === 'PUBLISHED', 'ITEM_UNAVAILABLE', 'Menu item is unavailable', 409);
       const modifierIds = [...new Set(line.modifierOptionIds ?? [])];
 
+      const selected = item.rows[0];
+      let price = selected.price;
+
       if (modifierIds.length) {
-        const valid = await client.query<{ id: string }>('SELECT mo.id FROM modifier_options mo JOIN modifier_groups mg ON mg.id=mo.modifier_group_id WHERE mg.menu_item_id=$1 AND mo.id=ANY($2::text[])', [line.menuItemId, modifierIds]);
-        assert(valid.rowCount === modifierIds.length, 'VALIDATION_ERROR', 'Modifier does not belong to this menu item');
+        const pricing = await client.query<{ count: number; price: string }>(
+          `SELECT count(*)::int AS count, ($3::numeric + COALESCE(sum(mo.price_delta),0))::text AS price
+           FROM modifier_options mo JOIN modifier_groups mg ON mg.id=mo.modifier_group_id
+           WHERE mg.menu_item_id=$1 AND mo.id=ANY($2::text[])`, [line.menuItemId, modifierIds, price]
+        );
+
+        assert(pricing.rows[0].count === modifierIds.length, 'VALIDATION_ERROR', 'Modifier does not belong to this menu item');
+        price = pricing.rows[0].price;
       }
 
-      const selected = item.rows[0];
-      await client.query('INSERT INTO order_lines(id,order_id,menu_item_id,item_name,unit_price,currency,quantity,modifiers,allergen_note,guest_note,station_code) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [`order_line_${randomUUID()}`, orderId, selected.id, selected.name, selected.price, selected.currency, line.quantity, JSON.stringify(modifierIds), line.allergenNote?.trim() || null, line.guestNote?.trim() || null, selected.station_code]);
+      await client.query('INSERT INTO order_lines(id,order_id,menu_item_id,item_name,unit_price,currency,quantity,modifiers,allergen_note,guest_note,station_code) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [`order_line_${randomUUID()}`, orderId, selected.id, selected.name, price, selected.currency, line.quantity, JSON.stringify(modifierIds), line.allergenNote?.trim() || null, line.guestNote?.trim() || null, selected.station_code]);
     }
   }
 
@@ -65,9 +103,8 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
     async createDraft(actor, input, key, requestId) {
       assertPermission(actor, 'queue:write'); assertBranchScope(actor, input.branchId);
 
-      return transaction(key, 'ORDER_DRAFT', async (client) => {
-        const session = await client.query<{ branch_id: string; status: string }>('SELECT branch_id,status FROM service_sessions WHERE id=$1 FOR UPDATE', [input.serviceSessionId]);
-        assert(session.rowCount && session.rows[0].branch_id === input.branchId && session.rows[0].status === 'ACTIVE', 'CONFLICT', 'Service session is not active', 409);
+      return transaction(actor.id, key, 'ORDER_DRAFT', JSON.stringify(input), async (client) => {
+        await assertSessionOrdering(client, input.serviceSessionId, input.branchId);
         const orderId = `order_${randomUUID()}`;
         const round = await client.query<{ value: string }>('SELECT COALESCE(MAX(round_number),0)::text AS value FROM orders WHERE service_session_id=$1', [input.serviceSessionId]);
         await client.query('INSERT INTO orders(id,branch_id,service_session_id,round_number,course_policy,created_by) VALUES($1,$2,$3,$4,$5,$6)', [orderId, input.branchId, input.serviceSessionId, Number(round.rows[0].value) + 1, input.coursePolicy, actor.id]);
@@ -82,12 +119,15 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
     async updateDraft(actor, orderId, input, key, requestId) {
       assertPermission(actor, 'queue:write');
 
-      return transaction(key, 'ORDER_DRAFT_UPDATE', async (client) => {
+      assertBranchScope(actor, await resourceBranch('orders', orderId));
+
+      return transaction(actor.id, key, 'ORDER_DRAFT_UPDATE', JSON.stringify([orderId, input]), async (client) => {
         const found = await client.query<OrderRow>('SELECT id,branch_id,service_session_id,status,round_number,course_policy FROM orders WHERE id=$1 FOR UPDATE', [orderId]);
         assert(found.rowCount, 'NOT_FOUND', 'Order not found', 404);
         const order = found.rows[0];
         assertBranchScope(actor, order.branch_id);
         assert(order.status === 'DRAFT', 'CONFLICT', 'Only draft orders can be changed', 409);
+        await assertSessionOrdering(client, order.service_session_id, order.branch_id);
         await client.query('DELETE FROM order_lines WHERE order_id=$1 ORDER BY id', [orderId]);
         await writeLines(client, orderId, order.branch_id, input.lines);
         await client.query('UPDATE orders SET course_policy=$2 WHERE id=$1', [orderId, input.coursePolicy]);
@@ -99,15 +139,15 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
     async send(actor, orderId, key, requestId) {
       assertPermission(actor, 'queue:write');
 
-      const scope = await pool.query<{ branch_id: string }>('SELECT branch_id FROM orders WHERE id=$1', [orderId]);
-      assert(scope.rows[0], 'NOT_FOUND', 'Order not found', 404);
-      assertBranchScope(actor, scope.rows[0].branch_id);
+      assertBranchScope(actor, await resourceBranch('orders', orderId));
 
-      return transaction(JSON.stringify([actor.id, orderId, key]), 'ORDER_SEND', async (client) => {
+      return transaction(actor.id, key, 'ORDER_SEND', orderId, async (client) => {
         const found = await client.query<OrderRow>('SELECT id,branch_id,service_session_id,status,round_number,course_policy FROM orders WHERE id=$1 FOR UPDATE', [orderId]);
         assert(found.rowCount, 'NOT_FOUND', 'Order not found', 404); assertBranchScope(actor, found.rows[0].branch_id); assert(found.rows[0].status === 'DRAFT', 'CONFLICT', 'Only draft orders can be sent', 409);
+        await assertSessionOrdering(client, found.rows[0].service_session_id, found.rows[0].branch_id);
         const lines = await client.query<{ menu_item_id: string; item_name: string; quantity: number; modifiers: string[]; allergen_note: string | null; guest_note: string | null; station_code: 'KITCHEN' | 'BAR' }>('SELECT menu_item_id,item_name,quantity,modifiers,allergen_note,guest_note,station_code FROM order_lines WHERE order_id=$1 ORDER BY id', [orderId]);
         assert(lines.rowCount, 'CONFLICT', 'Order has no lines', 409);
+        await snapshotOrderRecipes(client, orderId);
         await client.query('UPDATE orders SET status=$2,sent_at=now() WHERE id=$1', [orderId, 'SENT']);
 
         const sessionTable = await client.query<{ table_label: string }>('SELECT t.label AS table_label FROM service_sessions ss JOIN restaurant_tables t ON t.id=ss.table_id WHERE ss.id=$1', [found.rows[0].service_session_id]);
@@ -197,7 +237,8 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
       assert(lines.length > 0, 'VALIDATION_ERROR', 'At least one request line is required');
       const guest = await this.guestMenu(token);
 
-      return transaction(key, 'GUEST_ADD_ON', async (client) => {
+      return transaction(`guest:${guest.serviceSessionId}`, key, 'GUEST_ADD_ON', JSON.stringify(lines), async (client) => {
+        await assertSessionOrdering(client, guest.serviceSessionId, guest.branchId);
         const id = `request_${randomUUID()}`;
         const created = await client.query<{ id: string; branch_id: string; service_session_id: string; status: 'SUBMITTED'; payload: { lines: import('./types.js').OrderLineInput[] }; created_at: Date }>('INSERT INTO foh_requests(id,branch_id,service_session_id,payload) VALUES($1,$2,$3,$4) RETURNING id,branch_id,service_session_id,status,payload,created_at', [id, guest.branchId, guest.serviceSessionId, JSON.stringify({ lines })]);
         const row = created.rows[0];
@@ -214,7 +255,9 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
     async commandRequest(actor, requestId, command, key, auditRequestId) {
       assertPermission(actor, 'queue:write');
 
-      return transaction(key, `FOH_REQUEST_${command.toUpperCase()}`, async (client) => {
+      assertBranchScope(actor, await resourceBranch('foh_requests', requestId));
+
+      return transaction(actor.id, key, `FOH_REQUEST_${command.toUpperCase()}`, requestId, async (client) => {
         const found = await client.query<{ id: string; branch_id: string; service_session_id: string; status: 'SUBMITTED' | 'ACKNOWLEDGED' | 'REJECTED' | 'COMPLETED'; payload: { lines: import('./types.js').OrderLineInput[] }; order_id: string | null; created_at: Date }>('SELECT id,branch_id,service_session_id,status,payload,order_id,created_at FROM foh_requests WHERE id=$1 FOR UPDATE', [requestId]);
         assert(found.rowCount, 'NOT_FOUND', 'FOH request not found', 404); const current = found.rows[0]; assertBranchScope(actor, current.branch_id);
         const status = command === 'acknowledge' ? 'ACKNOWLEDGED' : command === 'reject' ? 'REJECTED' : 'COMPLETED';
@@ -222,6 +265,7 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
         let orderId = current.order_id;
 
         if (command === 'acknowledge') {
+          await assertSessionOrdering(client, current.service_session_id, current.branch_id);
           const session = await client.query<{ status: string; branch_id: string }>('SELECT status,branch_id FROM service_sessions WHERE id=$1 FOR UPDATE', [current.service_session_id]);
           assert(session.rowCount && session.rows[0].status === 'ACTIVE' && session.rows[0].branch_id === current.branch_id, 'CONFLICT', 'Table session is no longer active', 409);
           orderId = `order_${randomUUID()}`;

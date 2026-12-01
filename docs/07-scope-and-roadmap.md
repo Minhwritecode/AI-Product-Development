@@ -65,9 +65,16 @@ Roadmap này đã bao phủ toàn bộ production core; trạng thái code hiệ
 - Tuần 11–12 có KDS Bếp/Bar, bàn giao cùng trạm, báo trễ/thiếu/từ chối và quầy
   phục vụ theo từng ticket hoặc cả lượt, cùng trạng thái lượt gọi món qua QR.
   Kênh thông báo thiết bị cần gateway được cấu hình và xác nhận giao nhận.
-  Liên kết với bill được kiểm chứng khi triển khai Tuần 13.
-- Tuần 13–16 còn billing/payment, reporting và tích hợp mở rộng, AI runtime,
-  release hardening và mobile delivery.
+- Tuần 13–14 có luồng thu ngân trên PostgreSQL gồm bill từ món đã phục vụ, thuế/phí,
+  giảm giá có duyệt, chia bill, thu tiền mặt, xác nhận giao dịch ngoài qua gateway,
+  hoàn tiền, biên nhận và đối soát ngày/ca. Cần chốt chính sách của từng chi nhánh,
+  chọn gateway/thiết bị và kiểm chứng giao dịch thật trước pilot.
+- Tuần 15 có báo cáo theo chi nhánh/ngày, lọc thu ngân theo ca, export, tiêu hao từ
+  recipe version đã chốt, hàng rà soát POS và trợ lý cục bộ chỉ đọc. Kết nối POS
+  ngoài và nhà cung cấp AI cần cấu hình, UAT và phê duyệt riêng.
+- Tuần 16 có giới hạn request, log không chứa URL/query/body, CI PostgreSQL,
+  hướng dẫn phục hồi và dự án Android/iOS dùng chung React. Nghiệm thu thiết bị,
+  push thật và phát hành vẫn theo [runbook](architecture/release-operations.md).
 
 Mỗi mục chỉ được chuyển sang “Done” khi có migration, command/API, permission,
 audit, failure path, test và browser evidence theo Definition of Done bên dưới.

@@ -1,3 +1,4 @@
+import { createPostgresBillingRepository } from './billing/postgres-repository.js';
 import pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
@@ -18,6 +19,9 @@ describe.each(backends)('F-20/F-21 station and serving (%s)', (mode) => {
 
     const app = buildApp(pool && {
       repository: createPostgresRepository(pool),
+      insightsPool: pool,
+      devicePushEnabled: true,
+      billingRepository: createPostgresBillingRepository(pool),
       floorRepository: createPostgresFloorRepository(pool),
       orderRepository: createPostgresOrderRepository(pool),
       stationRepository: createPostgresStationRepository(pool)
@@ -29,10 +33,18 @@ describe.each(backends)('F-20/F-21 station and serving (%s)', (mode) => {
         await pool.query(`INSERT INTO menu_items(id, restaurant_id, category_id, name, price, status, station_code) VALUES
           ('item_chicken', 'rest_luminex', 'category_station_test', 'Gà nướng', 185000, 'PUBLISHED', 'KITCHEN'),
           ('item_coffee', 'rest_luminex', 'category_station_test', 'Cà phê sữa', 55000, 'PUBLISHED', 'BAR')`);
+        await pool.query(`INSERT INTO recipe_versions(id,menu_item_id,version,status,station_code,published_at) VALUES
+          ('recipe_chicken_v1','item_chicken',1,'PUBLISHED','KITCHEN',now());
+          INSERT INTO recipe_lines(recipe_version_id,ingredient_id,quantity,unit,canonical_quantity)
+            VALUES ('recipe_chicken_v1','ingredient_chicken',120,'g',120)`);
         await pool.query(`INSERT INTO modifier_groups(id, menu_item_id, name) VALUES ('coffee_ice', 'item_coffee', 'Đá');
           INSERT INTO modifier_options(id, modifier_group_id, label) VALUES ('less_ice', 'coffee_ice', 'Ít đá')`);
         await pool.query(`INSERT INTO users(id, email, display_name, password_hash) VALUES
           ('usr_station_test', 'cook-test@luminex.local', 'Kitchen test', $1)`, [hashPassword('luminex-demo', 'station-test')]);
+        await pool.query(`INSERT INTO users(id,email,display_name,password_hash)
+          VALUES ('usr_push_test','push-test@luminex.local','Server test',$1)`, [hashPassword('luminex-demo', 'push-test')]);
+        await pool.query(`INSERT INTO user_roles(user_id,role_code) VALUES ('usr_push_test','SERVER');
+          INSERT INTO branch_memberships(user_id,branch_id) VALUES ('usr_push_test','branch_central')`);
         await pool.query(`INSERT INTO user_roles(user_id, role_code) VALUES ('usr_station_test', 'KITCHEN');
           INSERT INTO branch_memberships(user_id, branch_id) VALUES ('usr_station_test', 'branch_central')`);
       }
@@ -59,6 +71,14 @@ describe.each(backends)('F-20/F-21 station and serving (%s)', (mode) => {
 
       expect(seated.statusCode).toBe(201);
 
+      if (pool) {
+        const altered = await post('/service-sessions', 'round-test-seat', {
+          branchId: 'branch_central', tableId: 'table_03', sourceType: 'WALK_IN', partySize: 2
+        });
+
+        expect(altered.statusCode).toBe(409);
+      }
+
       const draft = await post(`/service-sessions/${seated.json().data.id}/orders`, 'round-test-draft', {
         branchId: 'branch_central', coursePolicy: 'SERVE_TOGETHER', lines: [
           { menuItemId: 'item_chicken', quantity: 2, allergenNote: 'Không dùng đậu phộng' }, { menuItemId: 'item_coffee', quantity: 1, modifierOptionIds: ['less_ice'] }
@@ -66,10 +86,27 @@ describe.each(backends)('F-20/F-21 station and serving (%s)', (mode) => {
       });
 
       expect(draft.statusCode).toBe(201);
+
+      if (pool) {
+        const altered = await post(`/service-sessions/${seated.json().data.id}/orders`, 'round-test-draft', {
+          branchId: 'branch_central', coursePolicy: 'AS_READY', lines: [{ menuItemId: 'item_chicken', quantity: 1 }]
+        });
+
+        expect(altered.statusCode).toBe(409);
+      }
+
       const orderId = String(draft.json().data.id);
       const sendPath = `/orders/${orderId}/send`;
       expect((await post(sendPath, 'round-test-send')).statusCode).toBe(200);
       expect((await post(sendPath, 'round-test-send')).statusCode).toBe(200);
+
+      if (pool) {
+        await pool.query(`UPDATE recipe_versions SET status='RETIRED' WHERE id='recipe_chicken_v1';
+          INSERT INTO recipe_versions(id,menu_item_id,version,status,station_code,published_at) VALUES
+            ('recipe_chicken_v2','item_chicken',2,'PUBLISHED','KITCHEN',now());
+          INSERT INTO recipe_lines(recipe_version_id,ingredient_id,quantity,unit,canonical_quantity)
+            VALUES ('recipe_chicken_v2','ingredient_chicken',180,'g',180)`);
+      }
 
       async function getTicket(station: string) {
         const response = await app.inject({ url: `/api/v1/stations/${station}/tickets?branchId=branch_central`, headers });
@@ -134,6 +171,12 @@ describe.each(backends)('F-20/F-21 station and serving (%s)', (mode) => {
           headers: { authorization: `Bearer ${cook}` } });
 
         expect(denied.statusCode).toBe(403);
+        const restricted = { authorization: `Bearer ${cook}` };
+
+        for (const url of ['/api/v1/branches/branch_central/operational-report/export', '/api/v1/audit/logs?branchId=branch_central']) {
+          expect((await app.inject({ url, headers: restricted })).statusCode).toBe(403);
+        }
+
         const events = await pool.query("SELECT event_type FROM notification_events WHERE entity_id = $1 ORDER BY event_type", [kitchen]);
         expect(events.rows.map((row) => row.event_type)).toEqual(['TICKET_HANDED_OVER', 'TICKET_SHORTAGE']);
         const audits = await pool.query("SELECT reason FROM audit_logs WHERE entity_id = $1 AND action = 'TICKET_SHORTAGE'", [kitchen]);
@@ -159,6 +202,57 @@ describe.each(backends)('F-20/F-21 station and serving (%s)', (mode) => {
 
       if (pool) {
         expect((await guestStatus()).json().data.rounds).toEqual([{ number: 1, status: 'SERVED' }]);
+        const checkout = await post(`/service-sessions/${seated.json().data.id}/bills`, 'round-test-bill');
+        expect(checkout.statusCode).toBe(200);
+        const billPath = `/bills/${checkout.json().data.id}`;
+        expect((await post(`${billPath}/review`, 'round-test-review')).statusCode).toBe(200);
+
+        const paid = await post(`${billPath}/payments`, 'round-test-pay', {
+          method: 'CASH', partNumber: 1, amount: checkout.json().data.snapshot.total
+        });
+
+        expect(paid.json().data.status).toBe('PAID');
+        const reportPath = '/api/v1/branches/branch_central/operational-report';
+        const report = await app.inject({ url: reportPath, headers });
+        expect(report.statusCode).toBe(200);
+        expect(report.json().data.theory).toMatchObject({ mapped: 1, unmapped: 1, status: 'INCOMPLETE',
+          ingredients: [{ ingredient: 'ingredient_chicken', quantity: '240.000000', unit: 'g' }] });
+        expect(report.json().data.payments).toEqual([{ method: 'CASH', collected: '425000', refunded: '0' }]);
+        const exported = await app.inject({ url: `${reportPath}/export`, headers });
+        expect(exported.statusCode).toBe(200);
+        expect(exported.headers['content-disposition']).toContain('attachment');
+
+        const posPath = '/branches/branch_central/integrations/pos/review';
+        const sale = { source: 'DEVICE', eventKey: 'SALE-1', externalItemCode: 'EXT-1', quantity: 2, soldAt: new Date().toISOString() };
+        const staged = await post(posPath, 'round-op-pos-stage', sale);
+        expect(staged.statusCode).toBe(200);
+        expect(staged.json().data.status).toBe('QUARANTINED');
+        expect((await post(posPath, 'round-op-pos-duplicate', { ...sale, quantity: 3 })).statusCode).toBe(409);
+        const eventId = String(staged.json().data.id);
+        const replayed = await post(`${posPath}/${eventId}/replay`, 'round-op-pos-replay', { recipeVersionId: 'recipe_chicken_v2' });
+        expect(replayed.json().data.status).toBe('READY_FOR_REVIEW');
+        const afterReplay = await app.inject({ url: reportPath, headers });
+        expect(afterReplay.json().data.theory).toEqual(report.json().data.theory);
+        expect((await pool.query('SELECT count(*)::int AS count FROM inventory_ledger')).rows[0].count).toBe(0);
+
+        const suggestion = await post('/ai/recipes/suggest', 'round-insights-suggest', {
+          branchId: 'branch_central', menuItemId: 'item_chicken', text: '120g Ức gà'
+        });
+
+        expect(suggestion.json().data).toMatchObject({ requiresApproval: true, suggestions: [{ ingredientId: 'ingredient_chicken', confidence: 1 }] });
+        const devicePath = '/api/v1/branches/branch_central/notification-device';
+        const auth = { authorization: `Bearer ${await login('push-test@luminex.local')}` };
+        expect((await app.inject({ url: devicePath, headers })).statusCode).toBe(403);
+
+        const registered = await app.inject({ url: devicePath, method: 'PUT', headers: auth,
+          payload: { platform: 'ios', token: 'fixture-token-abcdefghijklmnopqrstuvwxyz' } });
+
+        expect(registered.json().data).toEqual({ enabled: true, registered: true });
+        const currentDevice = await app.inject({ url: devicePath, headers: auth });
+        expect(currentDevice.json().data).toEqual({ enabled: true, registered: true });
+        await app.inject({ url: '/api/v1/auth/logout', method: 'POST', headers: auth });
+        expect((await app.inject({ url: devicePath, headers: auth })).statusCode).toBe(401);
+
         const vacated = await post(`/service-sessions/${seated.json().data.id}/vacate`, 'round-test-vacate');
         expect(vacated.statusCode).toBe(200);
         expect((await guestStatus()).statusCode).toBe(401);
@@ -167,5 +261,5 @@ describe.each(backends)('F-20/F-21 station and serving (%s)', (mode) => {
       await app.close();
       await pool?.end();
     }
-  });
+  }, mode === 'postgres' ? 15_000 : 5_000);
 });

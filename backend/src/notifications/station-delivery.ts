@@ -20,19 +20,29 @@ export function stationDeliveryConfig(env: NodeJS.ProcessEnv) {
 
   if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password) throw new Error('Invalid station notification URL');
 
-  return { endpoint, token };
+  return { endpoint, token, includeDevices: env.STATION_NOTIFICATION_INCLUDE_DEVICES === 'true' };
 }
 
-export async function sendStationNotification(event: DeliveryEvent, config: NonNullable<ReturnType<typeof stationDeliveryConfig>>, transport = fetch) {
+type PushDevice = { platform: 'ios' | 'android'; token: string };
+
+type DeliveryConfig = { endpoint: URL; token: string; includeDevices?: boolean };
+
+type NotificationRouting = { eventId: string; branchId: string; eventType: string; audienceRoles: string[]; devices?: PushDevice[] };
+
+export async function sendStationNotification(event: DeliveryEvent, config: DeliveryConfig, transport = fetch, devices?: PushDevice[]) {
+  const routing: NotificationRouting = {
+    eventId: event.id, branchId: event.branch_id, eventType: event.event_type, audienceRoles: ['SERVER', 'MANAGER']
+  };
+
+  if (devices) routing.devices = devices;
+
   try {
     const response = await transport(config.endpoint, {
       method: 'POST',
       redirect: 'error',
       signal: AbortSignal.timeout(8000),
       headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json', 'Idempotency-Key': event.id },
-      body: JSON.stringify({
-        eventId: event.id, branchId: event.branch_id, eventType: event.event_type, audienceRoles: ['SERVER', 'MANAGER']
-      })
+      body: JSON.stringify(routing)
     });
 
     if (!response.ok) {
@@ -71,9 +81,18 @@ export async function deliverNextStationNotification(pool: pg.Pool, config: NonN
 
   if (!event) return;
 
+  const devices = config.includeDevices ? (await pool.query<PushDevice>(
+    `SELECT DISTINCT d.platform,d.device_token AS token FROM notification_devices d
+     JOIN users u ON u.id=d.actor_id AND u.status='ACTIVE'
+     JOIN branch_memberships bm ON bm.user_id=d.actor_id AND bm.branch_id=d.branch_id
+     WHERE d.branch_id=$1 AND d.refreshed_at>now()-interval '30 days'
+       AND EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id=d.actor_id AND r.role_code IN ('SERVER','MANAGER'))
+       AND NOT EXISTS (SELECT 1 FROM session_revocations r WHERE r.session_id=d.session_id)`, [event.branch_id]
+  )).rows : undefined;
+
   const { error } = event.attempts > maxAttempts
     ? { error: 'RETRY_LIMIT' }
-    : await sendStationNotification(event, config);
+    : await sendStationNotification(event, config, fetch, devices);
 
   const status = error === null ? 'SENT' : event.attempts >= maxAttempts ? 'FAILED' : 'PENDING';
 

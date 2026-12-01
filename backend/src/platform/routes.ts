@@ -134,6 +134,9 @@ export function registerPlatformRoutes(app: FastifyInstance, repository: Platfor
   });
 
   app.get<{ Querystring: { branchId?: string; entityType?: string; action?: string; limit?: number } }>('/api/v1/audit/logs', { preHandler: authenticate }, async (request) => {
-    return envelope(await repository.getAuditLogs(actor(request), request.query), request.id);
+    const current = actor(request);
+    assert(current.roles.some((role) => ['OWNER','ADMIN','MANAGER'].includes(role)), 'FORBIDDEN', 'Cần quyền xem audit', 403);
+
+    return envelope(await repository.getAuditLogs(current, request.query), request.id);
   });
 }

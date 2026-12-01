@@ -1,0 +1,79 @@
+# Vận hành phát hành · Tuần 15–16
+
+## Dữ liệu và quyền · PRD-PROD-FR-029–038
+
+- Báo cáo chỉ cho Owner/Admin/Manager trong branch scope. Ngày dùng timezone
+  chi nhánh. Số bàn bận là ảnh chụp lúc đọc, còn số phiên và thời gian phục vụ
+  theo ngày đã chọn. Bộ lọc ca áp dụng cho dữ liệu thu ngân. Báo cáo và JSON
+  export đọc từ một snapshot PostgreSQL, tối đa 100 bill và dòng ngoại lệ mỗi nhóm.
+- Mỗi dòng order gửi mới giữ recipe version được xuất bản đúng trạm và định lượng
+  chuẩn tại thời điểm gửi. Báo cáo chỉ tính khi phiếu đã phục vụ. Dòng lịch sử
+  thiếu mapping hiển thị ngoại lệ. Tổng tiêu hao lý thuyết không cập nhật tồn.
+- POS review nhận dữ liệu chuẩn tối thiểu theo branch/source/event key. Replay
+  chỉ xác nhận mapping và chuyển sang chờ duyệt. Chưa ghi nhận doanh số hoặc stock
+  từ POS ngoài. Trợ lý cục bộ chỉ trả tóm tắt/gợi ý và yêu cầu người dùng xem xét.
+
+## Triển khai web
+
+1. Chạy `npm ci`, lint, typecheck, test và build bằng Node 22. Luồng CI tạo database
+   mới, chạy migration, seed, kiểm tra PostgreSQL và restore một bản dump.
+2. Đặt `CORS_ALLOWED_ORIGINS` thành các origin chính xác, phân tách bằng dấu phẩy
+   nếu web/API khác origin. Thêm origin WebView của nền tảng phát hành khi cần.
+   Nếu cùng origin, phục vụ frontend và reverse-proxy `/api` qua HTTPS.
+3. Kiểm tra `/health` và `/ready`. Nếu readiness trả 503, dừng nhận traffic mới và
+   kiểm tra kết nối PostgreSQL. Giữ phiên bản app cũ cho rollback.
+4. Thu thập log theo request ID, route template, mã phản hồi và thời gian. Không
+   thêm request body, query string, token hoặc dữ liệu thanh toán vào log. Theo
+   dõi tỷ lệ 5xx, 429, thời gian phản hồi, readiness và các event thông báo ở trạng
+   thái FAILED. Ứng dụng giới hạn request theo IP/process; ingress phía trước cần
+   giới hạn theo IP tin cậy nếu chạy nhiều replica. Chỉ bật `TRUST_ONE_PROXY=true`
+   khi backend nằm sau đúng một proxy ghi đè `X-Forwarded-For` và client không
+   truy cập trực tiếp backend. Docker Compose chỉ publish backend trên loopback.
+
+## Backup và phục hồi
+
+- Trước migration, tạo snapshot của môi trường đích và thử restore ở database mới.
+  Với PostgreSQL CLI cùng major, lưu dump custom bằng `pg_dump -Fc --no-owner
+  --no-acl`. Dùng `pg_restore --exit-on-error --no-owner --no-acl` vào database
+  rỗng. Giữ DSN trong môi trường được cấp quyền.
+- So khớp phiên bản migration, inventory ledger, hóa đơn, thanh toán và audit
+  trước khi chuyển traffic. Chạy smoke login, đọc tồn/số dư và ghi nhận thanh
+  toán trên bản sao. Giữ khóa ghi trong lúc đổi đường kết nối để tránh hai nơi
+  cùng ghi giao dịch. Migration 014 bổ sung dữ liệu; khi rollback app giữ schema
+  bổ sung và dùng restore nếu dữ liệu đã hỏng.
+- Sau timeout thanh toán giữ trạng thái chờ cho đến khi có xác nhận gateway. Retry
+  cùng idempotency key. Không thu lại chỉ vì kết nối bị gián đoạn. Khi push ngoài
+  lỗi, theo dõi outbox và dùng inbox trong ứng dụng.
+
+## Mobile Android/iOS
+
+- Dự án Capacitor dùng chung API và giao diện web. Android cần JDK 21 và SDK 36. Đặt `VITE_API_BASE_URL` thành
+  API HTTPS của môi trường tương ứng và `VITE_PUBLIC_WEB_ORIGIN` thành origin QR
+  đã xác minh. Chạy `npm run mobile:sync --workspace frontend`.
+- Mở `frontend/android` trong Android Studio và `frontend/ios/App/App.xcodeproj`
+  trong Xcode. Dự án nhận các deep link `luminex://open/guest`,
+  `luminex://open/guest/table?token=…` và `luminex://open/staff/tasks` hoặc
+  `/staff/queue`, `/staff/inventory`, `/staff/serving`. Staff phải đăng nhập và
+  có quyền với màn đích. Liên kết HTTPS cần App Links/Universal Links của domain
+  phát hành, certificate fingerprint và Apple Team ID trước khi bật ngoài máy dev.
+- Khi mất mạng, màn đã mở có thể hiển thị dữ liệu cũ. Các thao tác gọi API báo
+  trạng thái mất mạng để nhân viên thử lại. Phiên staff được giữ để khôi phục
+  sau sự cố kết nối. Không lưu bản sao offline của bill, thông tin khách hoặc
+  token QR trong cache dùng chung.
+- Push thiết bị cần cấu hình APNs/FCM, signing và kênh phát hành trước khi gửi
+  thật. Đặt `STATION_NOTIFICATION_INCLUDE_DEVICES=true` chỉ khi gateway HTTPS dành riêng
+  cho push đã sẵn sàng. Server/Manager đăng ký hoặc tắt thiết bị theo chi nhánh.
+  Gateway nhận thêm mảng `devices` ({platform, token}) và chỉ được dùng để giao
+  thông báo. Không log hoặc lưu token ở gateway. Outbox xác nhận sau receipt.
+  Thiết bị hết hạn, người mất quyền và phiên đã đăng xuất bị loại khỏi danh sách.
+  Chưa nghiệm thu APNs/FCM trên thiết bị thật.
+
+## Nghiệm thu trước khi mở pilot
+
+- [ ] Guest mobile 320px: queue join/leave, table QR, trạng thái cũ, retry và hỏi nhân viên.
+- [ ] Staff tablet/desktop: seat → send → station → serving → cash → receipt → close.
+- [ ] BOH: nhập kho, chuyển, kiểm kê, hao hụt, exception và chứng từ.
+- [ ] Manager: lọc báo cáo, mở bill gốc, export, recipe thiếu mapping và POS review.
+- [ ] Thiết bị iOS/Android: mở QR, task deep link, logout, mất mạng, retry và push thật.
+- [ ] Staging: smoke sau migration, phục hồi backup, thử timeout và lỗi DB, ghi nhận kết quả.
+- [ ] Xác nhận tài khoản test gateway/thiết bị và chính sách thu ngân cho từng branch.

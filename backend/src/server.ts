@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { createPostgresBillingRepository } from './billing/postgres-repository.js';
 import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
 import { checkDatabase, createPool } from './db/pool.js';
@@ -22,7 +23,19 @@ const pool = config.databaseUrl
     })
   : undefined;
 
+const paymentGatewaySecret = process.env.PAYMENT_GATEWAY_SECRET?.trim();
+
+if (paymentGatewaySecret && paymentGatewaySecret.length < 32) throw new Error('PAYMENT_GATEWAY_SECRET requires at least 32 characters');
+
 const app = buildApp({
+  insightsPool: pool,
+  devicePushEnabled: Boolean(deliveryConfig?.includeDevices),
+  trustOneProxy: process.env.TRUST_ONE_PROXY === 'true',
+  corsOrigins: config.nodeEnv === 'production'
+    ? (process.env.CORS_ALLOWED_ORIGINS ?? '').split(',').map((origin) => origin.trim()).filter(Boolean)
+    : undefined,
+  billingRepository: pool ? createPostgresBillingRepository(pool) : undefined,
+  paymentGatewaySecret,
   repository: pool ? createPostgresRepository(pool) : undefined,
   operationsRepository: pool ? createPostgresOperationsRepository(pool) : undefined,
   fohRepository: pool ? createPostgresFohRepository(pool) : undefined,

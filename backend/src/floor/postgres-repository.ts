@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { assert, assertBranchScope, assertPermission } from '../platform/errors.js';
+import { replayIdentity, commandFingerprint } from '../platform/replay-identity.js';
+import type { Actor } from '../platform/types.js';
 import type { CleaningTask, FloorRepository, FloorTable, ServiceSession } from './types.js';
 
 type Row = {
@@ -35,24 +37,45 @@ const session = (row: Row): ServiceSession => ({ id: String(row.id), branchId: S
 const task = (row: Row): CleaningTask => ({ id: String(row.id), branchId: String(row.branch_id), tableId: String(row.table_id), sessionId: row.session_id ? String(row.session_id) : undefined, status: row.status as CleaningTask['status'], priority: row.priority, claimedBy: row.claimed_by ? String(row.claimed_by) : undefined, completedBy: row.completed_by ? String(row.completed_by) : undefined, createdAt: date(row.created_at), completedAt: row.completed_at ? date(row.completed_at) : undefined });
 
 export function createPostgresFloorRepository(pool: pg.Pool): FloorRepository {
-  async function transact<T>(key: string, command: string, run: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+  async function transact<T>(actor: Actor, key: string, command: string, inputJson: string, branchId: string, run: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+    assertBranchScope(actor, branchId);
+    const identity = replayIdentity('floor', actor.id, key);
+    const fingerprint = commandFingerprint(command, inputJson);
     const client = await pool.connect();
 
     try {
       await client.query('BEGIN');
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`floor:${key}`]);
-      const prior = await client.query<{ response: T }>('SELECT response FROM guest_idempotency_records WHERE idempotency_key=$1 AND command=$2', [key, command]);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [identity]);
 
-      if (prior.rowCount) { await client.query('COMMIT');
+      const prior = await client.query<{ command: string; response: T }>(
+        'SELECT command,response FROM guest_idempotency_records WHERE idempotency_key=$1', [identity]
+      );
 
- return prior.rows[0].response; }
+      if (prior.rows[0]) {
+        assert(prior.rows[0].command === fingerprint, 'CONFLICT', 'Idempotency-Key đã dùng cho lệnh khác', 409);
+        await client.query('COMMIT');
+
+        return prior.rows[0].response;
+      }
 
       const result = await run(client);
-      await client.query('INSERT INTO guest_idempotency_records(idempotency_key,command,response) VALUES($1,$2,$3)', [key, command, JSON.stringify(result)]);
+      await client.query('INSERT INTO guest_idempotency_records(idempotency_key,command,response) VALUES($1,$2,$3)', [identity, fingerprint, JSON.stringify(result)]);
       await client.query('COMMIT');
 
- return result;
-    } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async function resourceBranch(resource: 'service_sessions' | 'cleaning_tasks', id: string) {
+    const row = await pool.query<{ branch_id: string }>(`SELECT branch_id FROM ${resource} WHERE id=$1`, [id]);
+    assert(row.rows[0], 'NOT_FOUND', 'Không tìm thấy dữ liệu bàn', 404);
+
+    return row.rows[0].branch_id;
   }
 
   async function audit(client: pg.PoolClient, actorId: string, branchId: string, action: string, kind: string, id: string, requestId: string) {
@@ -87,7 +110,7 @@ export function createPostgresFloorRepository(pool: pg.Pool): FloorRepository {
       assertPermission(actor, 'queue:write'); assertBranchScope(actor, input.branchId);
       assert(input.minutes >= 1 && input.minutes <= 30, 'VALIDATION_ERROR', 'Hold must be 1 to 30 minutes');
 
-      return transact(key, 'TABLE_HOLD', async (client) => {
+      return transact(actor, key, 'TABLE_HOLD', JSON.stringify(input), input.branchId, async (client) => {
         await releaseExpiredHolds(client);
         const found = await client.query<Row>('SELECT t.* FROM restaurant_tables t JOIN areas a ON a.id=t.area_id WHERE t.id=$1 AND a.branch_id=$2 FOR UPDATE OF t', [input.tableId, input.branchId]);
         assert(found.rowCount && found.rows[0].status === 'READY', 'TABLE_NOT_READY', 'Table is not ready', 409);
@@ -104,7 +127,7 @@ export function createPostgresFloorRepository(pool: pg.Pool): FloorRepository {
       assertPermission(actor, 'queue:write'); assertBranchScope(actor, input.branchId);
       assert(input.sourceType === 'WALK_IN' || Boolean(input.sourceId), 'VALIDATION_ERROR', 'Source ID is required');
 
-      return transact(key, 'FLOOR_SEAT', async (client) => {
+      return transact(actor, key, 'FLOOR_SEAT', JSON.stringify(input), input.branchId, async (client) => {
         const found = await client.query<Row>('SELECT t.* FROM restaurant_tables t JOIN areas a ON a.id=t.area_id WHERE t.id=$1 AND a.branch_id=$2 FOR UPDATE OF t', [input.tableId, input.branchId]);
         assert(found.rowCount, 'NOT_FOUND', 'Table not found', 404);
         const table = found.rows[0]; assert(table.status === 'READY' || table.status === 'HELD', 'TABLE_NOT_READY', 'Table is not ready', 409);
@@ -121,10 +144,21 @@ export function createPostgresFloorRepository(pool: pg.Pool): FloorRepository {
     async vacate(actor, sessionId, key, requestId) {
       assertPermission(actor, 'queue:write');
 
-      return transact(key, 'FLOOR_VACATE', async (client) => {
+      const scope = await resourceBranch('service_sessions', sessionId);
+
+      return transact(actor, key, 'FLOOR_VACATE', sessionId, scope, async (client) => {
         const found = await client.query<Row>('SELECT * FROM service_sessions WHERE id=$1 FOR UPDATE', [sessionId]);
         assert(found.rowCount, 'NOT_FOUND', 'Session not found', 404); const current = found.rows[0]; const branchId = String(current.branch_id);
         assertBranchScope(actor,branchId); assert(current.status === 'ACTIVE','CONFLICT','Session already closed',409);
+
+        const outstanding = await client.query(
+          `SELECT 1 FROM orders o WHERE o.service_session_id=$1 AND
+             (o.status='DRAFT' OR (o.status='SENT' AND EXISTS (
+               SELECT 1 FROM ticket_snapshots t WHERE t.order_id=o.id AND t.status NOT IN ('REJECTED','CANCELLED')
+             ) AND NOT EXISTS (SELECT 1 FROM bills WHERE session_id=$1 AND status='PAID'))) LIMIT 1`, [sessionId]
+        );
+
+        assert(!outstanding.rowCount, 'CONFLICT', 'Cần xử lý lượt gọi món và thanh toán trước khi đóng bàn', 409);
         const tableId = String(current.table_id);
         await client.query('UPDATE service_sessions SET status=$2,closed_at=now() WHERE id=$1',[sessionId,'CLOSED']);
         await client.query('UPDATE restaurant_tables SET status=$2 WHERE id=$1',[tableId,'WAITING_CLEANING']);
@@ -138,7 +172,9 @@ export function createPostgresFloorRepository(pool: pg.Pool): FloorRepository {
     async transfer(actor, sessionId, tableId, key, requestId) {
       assertPermission(actor, 'queue:write');
 
-      return transact(key, 'FLOOR_TRANSFER', async (client) => {
+      const scope = await resourceBranch('service_sessions', sessionId);
+
+      return transact(actor, key, 'FLOOR_TRANSFER', JSON.stringify([sessionId, tableId]), scope, async (client) => {
         const current = await client.query<Row>('SELECT * FROM service_sessions WHERE id=$1 FOR UPDATE', [sessionId]);
         assert(current.rowCount, 'NOT_FOUND', 'Session not found', 404); const active = current.rows[0]; assertBranchScope(actor, active.branch_id);
         assert(active.status === 'ACTIVE', 'CONFLICT', 'Session is closed', 409);
@@ -158,7 +194,9 @@ export function createPostgresFloorRepository(pool: pg.Pool): FloorRepository {
     async claimCleaning(actor, taskId, key, requestId) {
       assertPermission(actor, 'queue:write');
 
-      return transact(key,'CLEAN_CLAIM',async(client)=>{
+      const scope = await resourceBranch('cleaning_tasks', taskId);
+
+      return transact(actor,key,'CLEAN_CLAIM',taskId,scope,async(client)=>{
         const found=await client.query<Row>('SELECT * FROM cleaning_tasks WHERE id=$1 FOR UPDATE',[taskId]);
         assert(found.rowCount,'NOT_FOUND','Cleaning task not found',404); const row=found.rows[0]; const branchId=String(row.branch_id);
         assertBranchScope(actor,branchId); assert(row.status==='OPEN','CONFLICT','Cleaning task is not open',409);
@@ -172,7 +210,9 @@ export function createPostgresFloorRepository(pool: pg.Pool): FloorRepository {
     async completeCleaning(actor, taskId, key, requestId) {
       assertPermission(actor, 'queue:write');
 
-      return transact(key,'CLEAN_COMPLETE',async(client)=>{
+      const scope = await resourceBranch('cleaning_tasks', taskId);
+
+      return transact(actor,key,'CLEAN_COMPLETE',taskId,scope,async(client)=>{
         const found=await client.query<Row>('SELECT * FROM cleaning_tasks WHERE id=$1 FOR UPDATE',[taskId]);
         assert(found.rowCount,'NOT_FOUND','Cleaning task not found',404); const row=found.rows[0]; const branchId=String(row.branch_id);
         assertBranchScope(actor,branchId); assert(row.status==='CLAIMED','CONFLICT','Cleaning must be claimed first',409);

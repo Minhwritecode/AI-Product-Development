@@ -406,3 +406,33 @@ a:focus-visible, summary:focus-visible, textarea:focus-visible { outline: 2px so
 .guest-service-status ul { padding: 0; list-style: none; }
 .guest-service-status li { padding: .5rem 0; }
 .guest-service-time { color: var(--soft); }
+
+.billing-layout { display: grid; grid-template-columns: minmax(230px, .8fr) minmax(0, 1.6fr); gap: 16px; align-items: start; }
+.billing-block { display: grid; gap: 12px; padding: 16px; min-width: 0; overflow-wrap: anywhere; }
+.billing-block h2, .billing-block h3, .billing-block p { margin: 0; }
+.billing-form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.billing-form label, .billing-block > label { display: grid; gap: 6px; max-width: 100%; }
+.billing-block input, .billing-block select { min-height: 44px; min-width: 0; max-width: 100%; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+.billing-lines, .billing-totals { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.billing-lines li, .billing-totals div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding-block: 6px; border-bottom: 1px solid var(--line); }
+.billing-totals dd { margin: 0; }
+.billing-block summary { min-height: 44px; align-content: center; cursor: pointer; }
+.billing-payment { display: grid; gap: 4px; border-top: 1px solid var(--line); padding-top: 8px; }
+.billing-nav [aria-pressed="true"] { border-color: var(--teal); color: var(--teal); }
+.billing-receipt { margin-top: 16px; }
+@media (max-width: 900px) { .billing-layout { grid-template-columns: 1fr; } }
+@media print {
+  body:has(.billing-receipt) { background: #fff; color: #111; }
+  body:has(.billing-receipt) * { visibility: hidden; }
+  body:has(.billing-receipt) .billing-receipt, body:has(.billing-receipt) .billing-receipt * { visibility: visible; }
+  body:has(.billing-receipt) .billing-receipt { position: absolute; inset: 0 0 auto; background: #fff; border: 0; }
+  .billing-receipt .button-row { display: none; }
+}
+
+.offline-notice { position: sticky; top: 0; z-index: 30; padding: 12px max(16px, env(safe-area-inset-left)); color: #241800; background: #ffe5a0; }
+.device-status { padding: 4px max(16px, env(safe-area-inset-left)); }
+.device-status summary { min-height: 44px; align-content: center; cursor: pointer; }
+body { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+.guest-page { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
+
+@media (max-width: 760px) { .main-content { padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right)); } }
