@@ -1,12 +1,11 @@
 import type { FastifyInstance, FastifyRequest, onRequestHookHandler } from 'fastify';
 import type pg from 'pg';
 import { actor, envelope } from '../platform/http.js';
-import { assert, assertBranchScope } from '../platform/errors.js';
+import { assert, branchAccess } from '../platform/errors.js';
 
 function staffDevice(request: FastifyRequest, branchId: string) {
   const staff = actor(request);
-  assertBranchScope(staff, branchId);
-  assert(staff.roles.some((role) => role === 'SERVER' || role === 'MANAGER'), 'FORBIDDEN', 'Thiết bị nhận thông báo dành cho Server và Manager', 403);
+  assert(branchAccess(staff, branchId).roles.some((role) => role === 'SERVER' || role === 'MANAGER'), 'FORBIDDEN', 'Thiết bị nhận thông báo dành cho Server và Manager', 403);
   assert(request.sessionId, 'UNAUTHENTICATED', 'Phiên không hợp lệ', 401);
 
   return { staff, sessionId: request.sessionId };

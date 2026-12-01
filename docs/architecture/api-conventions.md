@@ -90,3 +90,19 @@ gửi số thẻ, thông tin chủ thẻ hoặc dữ liệu cá nhân trong webh
 
 Đây là hợp đồng dành cho gateway do đơn vị vận hành kết nối. Máy thanh toán,
 quy trình settlement và việc lưu biên nhận pháp lý phụ thuộc cấu hình triển khai.
+
+## Quyền vận hành theo chi nhánh
+
+`POST /api/v1/branches/:branchId/memberships/:userId/set-roles` thay toàn bộ vai trò
+của một thành viên đã được cấp chi nhánh bằng `{ "roles": ["CASHIER"] }`. Owner
+hoặc Admin của chi nhánh được gọi lệnh, thay đổi có audit. Mảng rỗng thu hồi
+vai trò của người dùng tại chi nhánh ngay cả khi JWT vẫn còn hiệu lực. Quyền
+Owner toàn nhà hàng được quản lý riêng. Membership cũ giữ quyền đã cấp từ
+`user_roles` đến khi cấu hình vai trò riêng cho chi nhánh đó.
+
+`GET /api/v1/auth/me` trả thêm `branchAccess` gồm vai trò và quyền thao tác theo
+từng chi nhánh. Backend kiểm tra quyền dựa vào chi nhánh của tài nguyên trước
+khi xử lý lệnh hoặc trả kết quả retry. Mua hàng tạo và gửi PO. Kho xác nhận
+receipt, duyệt và xuất transfer. Quản lý chi nhánh gửi và nhận transfer, ghi
+kiểm kê và hao hụt. Kho cũ có nhiều nhà hàng cùng sử dụng cần được đối soát và
+gán lại chủ sở hữu trước khi xuất hoặc nhập hàng.

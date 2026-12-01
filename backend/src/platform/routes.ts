@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, onRequestHookHandler } from 'fastify';
-import { assert, assertPermission } from './errors.js';
+import { assert, assertPermission, branchAccess } from './errors.js';
 import { actor, envelope, readBody } from './http.js';
-import type { PlatformRepository } from './types.js';
+import type { PlatformRepository, RoleCode } from './types.js';
 
 const loginSchema = {
   body: {
@@ -133,9 +133,31 @@ export function registerPlatformRoutes(app: FastifyInstance, repository: Platfor
     return reply.code(201).send(envelope(await repository.createTable(actor(request), request.params.areaId, { label: input.label, capacity: input.capacity, accessibilityTags: input.accessibilityTags }, request.id), request.id));
   });
 
+  app.post<{ Params: { branchId: string; userId: string }; Body: { roles: RoleCode[] } }>(
+    '/api/v1/branches/:branchId/memberships/:userId/set-roles',
+    {
+      preHandler: authenticate,
+      schema: { body: { type: 'object', required: ['roles'], additionalProperties: false,
+        properties: { roles: { type: 'array', uniqueItems: true, maxItems: 9, items: {
+          enum: ['ADMIN','MANAGER','HOST','SERVER','KITCHEN','BAR','CASHIER','PURCHASING','WAREHOUSE']
+        } } } } }
+    },
+    async (request) => {
+      const { branchId, userId } = request.params;
+      assert(repository.setBranchRoles, 'NOT_AVAILABLE', 'Branch roles require PostgreSQL', 503);
+
+      return envelope(await repository.setBranchRoles(actor(request), branchId, userId, request.body.roles, request.id), request.id);
+    }
+  );
+
   app.get<{ Querystring: { branchId?: string; entityType?: string; action?: string; limit?: number } }>('/api/v1/audit/logs', { preHandler: authenticate }, async (request) => {
     const current = actor(request);
-    assert(current.roles.some((role) => ['OWNER','ADMIN','MANAGER'].includes(role)), 'FORBIDDEN', 'Cần quyền xem audit', 403);
+
+    const roles = request.query.branchId
+      ? branchAccess(current, request.query.branchId).roles
+      : current.branchIds.flatMap((id) => branchAccess(current, id).roles);
+
+    assert(roles.some((role) => ['OWNER','ADMIN','MANAGER'].includes(role)), 'FORBIDDEN', 'Cần quyền xem audit', 403);
 
     return envelope(await repository.getAuditLogs(current, request.query), request.id);
   });

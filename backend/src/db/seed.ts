@@ -76,9 +76,9 @@ try {
     ('table_03', 'area_main', 'T03', 6, '["family"]'::jsonb, 'READY'),
     ('table_04', 'area_rooftop', 'R01', 4, '["outdoor"]'::jsonb, 'BLOCKED')
     ON CONFLICT DO NOTHING`);
-  await pool.query(`INSERT INTO stock_locations (id, branch_id, kind, label) VALUES
-    ('location_warehouse', NULL, 'WAREHOUSE', 'Central warehouse'),
-    ('location_branch_central', 'branch_central', 'BRANCH', 'Central branch store')
+  await pool.query(`INSERT INTO stock_locations (id, branch_id, kind, label, restaurant_id) VALUES
+    ('location_warehouse', NULL, 'WAREHOUSE', 'Central warehouse', 'rest_luminex'),
+    ('location_branch_central', 'branch_central', 'BRANCH', 'Central branch store', 'rest_luminex')
     ON CONFLICT (id) DO NOTHING`);
   await pool.query(`INSERT INTO stock_balances (location_id, ingredient_id, quantity, unit) VALUES
     ('location_warehouse', 'ingredient_chicken', 42, 'kg'),

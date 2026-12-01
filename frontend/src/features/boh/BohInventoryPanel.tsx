@@ -7,6 +7,7 @@ type Props = {
   api: Api;
   token: string;
   branchId: string;
+  permissions: string[];
   onNotice: (message: string) => void;
   onError: (message: string) => void;
 };
@@ -21,7 +22,7 @@ const money = (value: number) => new Intl.NumberFormat('vi-VN', {
   maximumFractionDigits: 0
 }).format(value);
 
-export function BohInventoryPanel({ api, token, branchId, onNotice, onError }: Props) {
+export function BohInventoryPanel({ api, token, branchId, permissions, onNotice, onError }: Props) {
   const [data, setData] = useState<BohWorkspace | null>(null);
   const [master, setMaster] = useState<MasterDataOverview | null>(null);
   const [tab, setTab] = useState<Tab>('procurement');
@@ -33,6 +34,8 @@ export function BohInventoryPanel({ api, token, branchId, onNotice, onError }: P
   const [reason, setReason] = useState('Bổ sung tồn kho trước giờ cao điểm');
   const [wastageReason, setWastageReason] = useState('Hư hỏng trong sơ chế');
   const [countClosing, setCountClosing] = useState(7);
+
+  const can = (permission: string) => permissions.includes('*') || permissions.includes(permission);
 
   async function load() {
     setBusy(true);
@@ -172,24 +175,24 @@ export function BohInventoryPanel({ api, token, branchId, onNotice, onError }: P
             <span className="micro-label">NEW COMMAND</span>
             <h2>Tạo purchase order</h2>
             <p className="section-lede">PO nháp không làm tăng stock; chỉ receipt accepted mới ghi ledger.</p>
-            <form className="master-form compact-form" onSubmit={createPurchaseOrder}>
+            {can('po:write') && <form className="master-form compact-form" onSubmit={createPurchaseOrder}>
               <label>Supplier<select value={supplierId} onChange={(event) => setSupplierId(event.target.value)}>{master.suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select></label>
               <label>Ingredient{selectIngredient()}</label>
               <label>Số lượng<input type="number" min="0.01" step="0.01" value={quantity} onChange={(event) => setQuantity(Number(event.target.value))} /></label>
               <button className="button button-primary" disabled={busy}>Tạo PO</button>
-            </form>
-            <div className="task-list"><h3 className="micro-label">PURCHASE ORDERS</h3>{data.purchaseOrders.map((po) => <div className="task-row" key={po.id}><span className="task-priority" /><div className="task-copy"><strong>{po.id} · {po.lines.length} line</strong><span>Supplier {po.supplierId} · received {po.lines[0]?.receivedQuantity ?? 0}/{po.lines[0]?.orderedQuantity ?? 0} {po.lines[0]?.unit}</span></div><span className={`status-badge status-${po.status.toLowerCase()}`}>{po.status}</span>{po.status === 'DRAFT' && <button className="button button-secondary" disabled={busy} onClick={() => void run(() => api.commandPurchaseOrder(token, po.id, 'send', commandKey('po-send')), 'PO đã chuyển sang SENT.')}>Gửi supplier</button>}</div>)}</div>
+            </form>}
+            <div className="task-list"><h3 className="micro-label">PURCHASE ORDERS</h3>{data.purchaseOrders.map((po) => <div className="task-row" key={po.id}><span className="task-priority" /><div className="task-copy"><strong>{po.id} · {po.lines.length} line</strong><span>Supplier {po.supplierId} · received {po.lines[0]?.receivedQuantity ?? 0}/{po.lines[0]?.orderedQuantity ?? 0} {po.lines[0]?.unit}</span></div><span className={`status-badge status-${po.status.toLowerCase()}`}>{po.status}</span>{can('po:write') && po.status === 'DRAFT' && <button className="button button-secondary" disabled={busy} onClick={() => void run(() => api.commandPurchaseOrder(token, po.id, 'send', commandKey('po-send')), 'PO đã chuyển sang SENT.')}>Gửi supplier</button>}</div>)}</div>
           </section>
 
           <section className="panel data-panel">
             <span className="micro-label">TRACEABLE RECEIVING</span>
             <h2>Goods receipt</h2>
             <p className="section-lede">Confirm atomic, có discrepancy line và retry-safe ledger.</p>
-            <form className="master-form compact-form" onSubmit={confirmReceipt}>
+            {can('receipt:confirm') && <form className="master-form compact-form" onSubmit={confirmReceipt}>
               <label>PO đang nhận<select value={receivablePo?.id ?? ''} disabled={!receivablePo}><option value="">{receivablePo ? `${receivablePo.id} · ${receivablePo.status}` : 'Chưa có PO SENT'}</option></select></label>
               <label>Accepted<input type="number" min="0.01" step="0.01" value={quantity} onChange={(event) => setQuantity(Number(event.target.value))} /></label>
               <button className="button button-primary" disabled={busy || !receivablePo}>Confirm receipt</button>
-            </form>
+            </form>}
             {data.receipts.map((receipt) => <div className="shift-card" key={receipt.id}><div className="shift-line"><div><strong>{receipt.id}</strong><span>{receipt.purchaseOrderId} · {receipt.lines[0]?.acceptedQuantity ?? 0} {receipt.lines[0]?.unit} accepted</span></div><span className="status-badge status-published">{receipt.status}</span></div></div>)}
           </section>
         </div>
@@ -208,12 +211,12 @@ export function BohInventoryPanel({ api, token, branchId, onNotice, onError }: P
             <span className="micro-label">STOCK REQUEST</span>
             <h2>Yêu cầu chuyển kho</h2>
             <p className="section-lede">Requested → Approved → In transit → Closed; approval không phải received.</p>
-            <form className="master-form" onSubmit={createStockRequest}>
+            {can('stock-request:submit') && <form className="master-form" onSubmit={createStockRequest}>
               <label>Ingredient{selectIngredient()}</label>
               <label>Quantity<input type="number" min="0.01" step="0.01" value={quantity} onChange={(event) => setQuantity(Number(event.target.value))} /></label>
               <label>Reason<input value={reason} onChange={(event) => setReason(event.target.value)} required /></label>
               <button className="button button-primary" disabled={busy}>Gửi request</button>
-            </form>
+            </form>}
             {data.stockRequests.map((request) => {
               const action = request.status === 'REQUESTED'
                 ? { command: 'approve' as const, label: 'Duyệt', success: 'Đã duyệt stock request.' }
@@ -223,7 +226,7 @@ export function BohInventoryPanel({ api, token, branchId, onNotice, onError }: P
                     ? { command: 'accept' as const, label: 'Accept', success: 'Branch đã nhận stock; request đã đóng.' }
                     : undefined;
 
-              return <div className="task-row" key={request.id}><span className="task-priority" /><div className="task-copy"><strong>{request.id}</strong><span>{request.reason}</span></div><span className={`status-badge status-${request.status.toLowerCase()}`}>{request.status}</span>{action && <button className="button button-secondary" disabled={busy} onClick={() => void run(() => api.commandStockRequest(token, request.id, action.command, commandKey(`request-${action.command}`)), action.success)}>{action.label}</button>}</div>;
+              return <div className="task-row" key={request.id}><span className="task-priority" /><div className="task-copy"><strong>{request.id}</strong><span>{request.reason}</span></div><span className={`status-badge status-${request.status.toLowerCase()}`}>{request.status}</span>{action && can(action.command === 'accept' ? 'stock-request:accept' : 'stock-request:fulfill') && <button className="button button-secondary" disabled={busy} onClick={() => void run(() => api.commandStockRequest(token, request.id, action.command, commandKey(`request-${action.command}`)), action.success)}>{action.label}</button>}</div>;
             })}
           </section>
         </div>
@@ -235,25 +238,25 @@ export function BohInventoryPanel({ api, token, branchId, onNotice, onError }: P
             <span className="micro-label">DAILY COUNT</span>
             <h2>Kiểm kê cuối ngày</h2>
             <p className="section-lede">Theoretical sold thiếu sẽ hiện rõ là incomplete, không bị trình bày thành 0.</p>
-            <form className="master-form compact-form" onSubmit={createCount}>
+            {can('inventory:count') && <form className="master-form compact-form" onSubmit={createCount}>
               <label>Ingredient{selectIngredient()}</label>
               <label>Closing actual<input type="number" min="0" step="0.01" value={countClosing} onChange={(event) => setCountClosing(Number(event.target.value))} /></label>
               <button className="button button-primary" disabled={busy}>Lưu count</button>
-            </form>
-            {data.dailyCounts.map((count) => <div className="shift-card" key={count.id}><div className="shift-line"><div><strong>{count.businessDate}</strong><span>{count.lines.some((line) => line.theoreticalSoldStatus !== 'AVAILABLE') ? 'Theory incomplete · cần review' : 'Theory available'}</span></div><span className={`status-badge status-${count.status.toLowerCase()}`}>{count.status}</span>{(count.status === 'DRAFT' || count.status === 'REJECTED') && <button className="button button-secondary" disabled={busy} onClick={() => void run(() => api.submitDailyCount(token, count.id, commandKey('count-submit')), 'Daily count đã được submit để review.')}>Submit</button>}</div></div>)}
+            </form>}
+            {data.dailyCounts.map((count) => <div className="shift-card" key={count.id}><div className="shift-line"><div><strong>{count.businessDate}</strong><span>{count.lines.some((line) => line.theoreticalSoldStatus !== 'AVAILABLE') ? 'Theory incomplete · cần review' : 'Theory available'}</span></div><span className={`status-badge status-${count.status.toLowerCase()}`}>{count.status}</span>{can('inventory:count') && (count.status === 'DRAFT' || count.status === 'REJECTED') && <button className="button button-secondary" disabled={busy} onClick={() => void run(() => api.submitDailyCount(token, count.id, commandKey('count-submit')), 'Daily count đã được submit để review.')}>Submit</button>}</div></div>)}
           </section>
 
           <section className="panel data-panel">
             <span className="micro-label">WASTAGE TRACE</span>
             <h2>Ghi nhận hao hụt</h2>
             <p className="section-lede">Quantity, reason, standard price snapshot và value bắt buộc trước khi submit.</p>
-            <form className="master-form compact-form" onSubmit={createWastage}>
+            {can('inventory:count') && <form className="master-form compact-form" onSubmit={createWastage}>
               <label>Ingredient{selectIngredient()}</label>
               <label>Quantity<input type="number" min="0.01" step="0.01" value={wastageQuantity} onChange={(event) => setWastageQuantity(Number(event.target.value))} /></label>
               <label>Reason<input value={wastageReason} onChange={(event) => setWastageReason(event.target.value)} required /></label>
               <button className="button button-primary" disabled={busy}>Ghi hao hụt</button>
-            </form>
-            {data.wastage.map((item) => <div className="task-row" key={item.id}><span className="task-priority task-high" /><div className="task-copy"><strong>{item.quantity} {item.unit} · {money(item.value)}</strong><span>{item.reason} · {item.status}</span></div>{(item.status === 'DRAFT' || item.status === 'REJECTED') && <button className="button button-secondary" disabled={busy} onClick={() => void run(() => api.submitWastage(token, item.id, commandKey('wastage-submit')), 'Wastage đã được submit để review.')}>Submit</button>}</div>)}
+            </form>}
+            {data.wastage.map((item) => <div className="task-row" key={item.id}><span className="task-priority task-high" /><div className="task-copy"><strong>{item.quantity} {item.unit} · {money(item.value)}</strong><span>{item.reason} · {item.status}</span></div>{can('inventory:count') && (item.status === 'DRAFT' || item.status === 'REJECTED') && <button className="button button-secondary" disabled={busy} onClick={() => void run(() => api.submitWastage(token, item.id, commandKey('wastage-submit')), 'Wastage đã được submit để review.')}>Submit</button>}</div>)}
           </section>
         </div>
       )}

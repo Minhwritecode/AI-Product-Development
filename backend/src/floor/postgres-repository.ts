@@ -94,7 +94,7 @@ export function createPostgresFloorRepository(pool: pg.Pool): FloorRepository {
 
   return {
     async board(actor, branchId) {
-      assertPermission(actor, 'queue:read'); assertBranchScope(actor, branchId);
+      assertPermission(actor, 'queue:read', branchId);
       await releaseExpiredHolds(pool);
 
       const [tableRows, sessions, tasks] = await Promise.all([
@@ -107,7 +107,7 @@ export function createPostgresFloorRepository(pool: pg.Pool): FloorRepository {
       return { tables: tableRows.rows.map((row): FloorTable => ({ id: row.id, areaId: row.area_id, label: row.label, capacity: Number(row.capacity), accessibilityTags: row.accessibility_tags, status: row.status as FloorTable['status'] })), sessions: sessions.rows.map(session), cleaningTasks: tasks.rows.map(task), asOf: new Date().toISOString() };
     },
     async hold(actor, input, key, requestId) {
-      assertPermission(actor, 'queue:write'); assertBranchScope(actor, input.branchId);
+      assertPermission(actor, 'queue:write', input.branchId);
       assert(input.minutes >= 1 && input.minutes <= 30, 'VALIDATION_ERROR', 'Hold must be 1 to 30 minutes');
 
       return transact(actor, key, 'TABLE_HOLD', JSON.stringify(input), input.branchId, async (client) => {
@@ -124,7 +124,7 @@ export function createPostgresFloorRepository(pool: pg.Pool): FloorRepository {
       });
     },
     async seat(actor, input, key, requestId) {
-      assertPermission(actor, 'queue:write'); assertBranchScope(actor, input.branchId);
+      assertPermission(actor, 'queue:write', input.branchId);
       assert(input.sourceType === 'WALK_IN' || Boolean(input.sourceId), 'VALIDATION_ERROR', 'Source ID is required');
 
       return transact(actor, key, 'FLOOR_SEAT', JSON.stringify(input), input.branchId, async (client) => {
@@ -142,9 +142,8 @@ export function createPostgresFloorRepository(pool: pg.Pool): FloorRepository {
       });
     },
     async vacate(actor, sessionId, key, requestId) {
-      assertPermission(actor, 'queue:write');
-
       const scope = await resourceBranch('service_sessions', sessionId);
+      assertPermission(actor, 'queue:write', scope);
 
       return transact(actor, key, 'FLOOR_VACATE', sessionId, scope, async (client) => {
         const found = await client.query<Row>('SELECT * FROM service_sessions WHERE id=$1 FOR UPDATE', [sessionId]);
@@ -170,9 +169,8 @@ export function createPostgresFloorRepository(pool: pg.Pool): FloorRepository {
       });
     },
     async transfer(actor, sessionId, tableId, key, requestId) {
-      assertPermission(actor, 'queue:write');
-
       const scope = await resourceBranch('service_sessions', sessionId);
+      assertPermission(actor, 'queue:write', scope);
 
       return transact(actor, key, 'FLOOR_TRANSFER', JSON.stringify([sessionId, tableId]), scope, async (client) => {
         const current = await client.query<Row>('SELECT * FROM service_sessions WHERE id=$1 FOR UPDATE', [sessionId]);
@@ -192,9 +190,8 @@ export function createPostgresFloorRepository(pool: pg.Pool): FloorRepository {
       });
     },
     async claimCleaning(actor, taskId, key, requestId) {
-      assertPermission(actor, 'queue:write');
-
       const scope = await resourceBranch('cleaning_tasks', taskId);
+      assertPermission(actor, 'queue:write', scope);
 
       return transact(actor,key,'CLEAN_CLAIM',taskId,scope,async(client)=>{
         const found=await client.query<Row>('SELECT * FROM cleaning_tasks WHERE id=$1 FOR UPDATE',[taskId]);
@@ -208,9 +205,8 @@ export function createPostgresFloorRepository(pool: pg.Pool): FloorRepository {
       });
     },
     async completeCleaning(actor, taskId, key, requestId) {
-      assertPermission(actor, 'queue:write');
-
       const scope = await resourceBranch('cleaning_tasks', taskId);
+      assertPermission(actor, 'queue:write', scope);
 
       return transact(actor,key,'CLEAN_COMPLETE',taskId,scope,async(client)=>{
         const found=await client.query<Row>('SELECT * FROM cleaning_tasks WHERE id=$1 FOR UPDATE',[taskId]);

@@ -101,7 +101,7 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
 
   return {
     async createDraft(actor, input, key, requestId) {
-      assertPermission(actor, 'queue:write'); assertBranchScope(actor, input.branchId);
+      assertPermission(actor, 'queue:write', input.branchId);
 
       return transaction(actor.id, key, 'ORDER_DRAFT', JSON.stringify(input), async (client) => {
         await assertSessionOrdering(client, input.serviceSessionId, input.branchId);
@@ -117,9 +117,7 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
       });
     },
     async updateDraft(actor, orderId, input, key, requestId) {
-      assertPermission(actor, 'queue:write');
-
-      assertBranchScope(actor, await resourceBranch('orders', orderId));
+      assertPermission(actor, 'queue:write', await resourceBranch('orders', orderId));
 
       return transaction(actor.id, key, 'ORDER_DRAFT_UPDATE', JSON.stringify([orderId, input]), async (client) => {
         const found = await client.query<OrderRow>('SELECT id,branch_id,service_session_id,status,round_number,course_policy FROM orders WHERE id=$1 FOR UPDATE', [orderId]);
@@ -137,13 +135,11 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
       });
     },
     async send(actor, orderId, key, requestId) {
-      assertPermission(actor, 'queue:write');
-
-      assertBranchScope(actor, await resourceBranch('orders', orderId));
+      assertPermission(actor, 'queue:write', await resourceBranch('orders', orderId));
 
       return transaction(actor.id, key, 'ORDER_SEND', orderId, async (client) => {
         const found = await client.query<OrderRow>('SELECT id,branch_id,service_session_id,status,round_number,course_policy FROM orders WHERE id=$1 FOR UPDATE', [orderId]);
-        assert(found.rowCount, 'NOT_FOUND', 'Order not found', 404); assertBranchScope(actor, found.rows[0].branch_id); assert(found.rows[0].status === 'DRAFT', 'CONFLICT', 'Only draft orders can be sent', 409);
+        assert(found.rowCount, 'NOT_FOUND', 'Order not found', 404); assertPermission(actor, 'queue:write', found.rows[0].branch_id); assert(found.rows[0].status === 'DRAFT', 'CONFLICT', 'Only draft orders can be sent', 409);
         await assertSessionOrdering(client, found.rows[0].service_session_id, found.rows[0].branch_id);
         const lines = await client.query<{ menu_item_id: string; item_name: string; quantity: number; modifiers: string[]; allergen_note: string | null; guest_note: string | null; station_code: 'KITCHEN' | 'BAR' }>('SELECT menu_item_id,item_name,quantity,modifiers,allergen_note,guest_note,station_code FROM order_lines WHERE order_id=$1 ORDER BY id', [orderId]);
         assert(lines.rowCount, 'CONFLICT', 'Order has no lines', 409);
@@ -179,8 +175,6 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
     }
     ,
     async issueTableToken(actor, tableId) {
-      assertPermission(actor, 'queue:write');
-
       const found = await pool.query<{ branch_id: string; qr_token_version: number; session_id: string | null }>(
         `SELECT a.branch_id, t.qr_token_version, session.id AS session_id
          FROM restaurant_tables t JOIN areas a ON a.id = t.area_id
@@ -188,7 +182,7 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
          WHERE t.id = $1`, [tableId]
       );
 
-      assert(found.rowCount, 'NOT_FOUND', 'Table not found', 404); assertBranchScope(actor, found.rows[0].branch_id);
+      assert(found.rowCount, 'NOT_FOUND', 'Table not found', 404); assertPermission(actor, 'queue:write', found.rows[0].branch_id);
       const expiresAt = new Date(Date.now() + 8 * 60 * 60_000);
 
       return { token: issueTableToken({ tableId, branchId: found.rows[0].branch_id, version: found.rows[0].qr_token_version, sessionId: found.rows[0].session_id ?? undefined, expiresAt: expiresAt.getTime() }, tokenSecret), expiresAt: expiresAt.toISOString() };
@@ -247,15 +241,13 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
       });
     },
     async listRequests(actor, branchId) {
-      assertPermission(actor, 'queue:read'); assertBranchScope(actor, branchId);
+      assertPermission(actor, 'queue:read', branchId);
       const rows = await pool.query<{ id: string; branch_id: string; service_session_id: string; status: 'SUBMITTED' | 'ACKNOWLEDGED' | 'REJECTED' | 'COMPLETED'; payload: { lines: import('./types.js').OrderLineInput[] }; order_id: string | null; created_at: Date }>('SELECT id,branch_id,service_session_id,status,payload,order_id,created_at FROM foh_requests WHERE branch_id=$1 ORDER BY created_at DESC', [branchId]);
 
       return rows.rows.map((row) => ({ id: row.id, branchId: row.branch_id, serviceSessionId: row.service_session_id, status: row.status, lines: row.payload.lines, orderId: row.order_id ?? undefined, createdAt: row.created_at.toISOString() }));
     },
     async commandRequest(actor, requestId, command, key, auditRequestId) {
-      assertPermission(actor, 'queue:write');
-
-      assertBranchScope(actor, await resourceBranch('foh_requests', requestId));
+      assertPermission(actor, 'queue:write', await resourceBranch('foh_requests', requestId));
 
       return transaction(actor.id, key, `FOH_REQUEST_${command.toUpperCase()}`, requestId, async (client) => {
         const found = await client.query<{ id: string; branch_id: string; service_session_id: string; status: 'SUBMITTED' | 'ACKNOWLEDGED' | 'REJECTED' | 'COMPLETED'; payload: { lines: import('./types.js').OrderLineInput[] }; order_id: string | null; created_at: Date }>('SELECT id,branch_id,service_session_id,status,payload,order_id,created_at FROM foh_requests WHERE id=$1 FOR UPDATE', [requestId]);

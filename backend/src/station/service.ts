@@ -1,15 +1,17 @@
-import { assert, assertPermission } from '../platform/errors.js';
+import { assert, assertPermission, branchAccess } from '../platform/errors.js';
 import type { Actor } from '../platform/types.js';
 import type { StationCode, StationCommand, StationTicket } from './types.js';
 
-export function assertStationAccess(actor: Actor, scope: StationCode | 'SERVING', write = false): void {
-  if (actor.roles.some((role) => role === 'OWNER' || role === 'ADMIN' || role === 'MANAGER')) {
-    assertPermission(actor, write ? 'queue:write' : 'queue:read');
+export function assertStationAccess(actor: Actor, scope: StationCode | 'SERVING', write = false, branchId?: string): void {
+  const roles = branchId ? branchAccess(actor, branchId).roles : actor.roles;
+
+  if (roles.some((role) => role === 'OWNER' || role === 'ADMIN' || role === 'MANAGER')) {
+    assertPermission(actor, write ? 'queue:write' : 'queue:read', branchId);
 
     return;
   }
 
-  assert(actor.roles.includes(scope === 'SERVING' ? 'SERVER' : scope), 'FORBIDDEN', 'Station role required', 403);
+  assert(roles.includes(scope === 'SERVING' ? 'SERVER' : scope), 'FORBIDDEN', 'Station role required', 403);
 }
 
 const transitions = {

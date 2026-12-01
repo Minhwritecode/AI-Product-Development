@@ -51,7 +51,27 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
 
   function write(actor: Actor) { assertPermission(actor, 'master-data:write'); }
 
-  function operationsWrite(actor: Actor, permission: string) { assertPermission(actor, permission); }
+  async function branchRestaurant(executor: Executor, branchId: string) {
+    const result = await executor.query<{ restaurant_id: string }>('SELECT restaurant_id FROM branches WHERE id = $1', [branchId]);
+    assert(result.rows[0], 'NOT_FOUND', 'Branch not found', 404);
+
+    return result.rows[0].restaurant_id;
+  }
+
+  async function transferBranch(executor: Executor, fromLocationId: string, toLocationId: string) {
+    const result = await executor.query<{ branch_id: string; restaurant_id: string }>(
+      `SELECT destination.branch_id, branch.restaurant_id
+       FROM stock_locations destination
+       JOIN branches branch ON branch.id = destination.branch_id
+       JOIN stock_locations source ON source.id = $1 AND source.restaurant_id = branch.restaurant_id
+       WHERE destination.id = $2 AND destination.kind = 'BRANCH' AND source.kind = 'WAREHOUSE'
+         AND destination.status = 'ACTIVE' AND source.status = 'ACTIVE'`, [fromLocationId, toLocationId]
+    );
+
+    assert(result.rows[0], 'OUT_OF_SCOPE', 'Transfer requires an active warehouse and branch of the same restaurant', 403);
+
+    return result.rows[0];
+  }
 
   async function replay<T>(executor: Executor, actor: Actor, key: string, command: string): Promise<T | undefined> {
     const result = await executor.query<{ response: T }>('SELECT response FROM idempotency_records WHERE idempotency_key = $1 AND actor_id = $2 AND command = $3', [key, actor.id, command]);
@@ -118,7 +138,7 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
       return { staff: staffResult.rows.map(mapStaff), stationAssignments: stationResult.rows.map((row): StationAssignment => ({ id: row.id, branchId: row.branch_id, staffId: row.staff_id, roleCode: row.role_code, stationCode: row.station_code, status: row.status, effectiveFrom: row.effective_from, effectiveTo: row.effective_to ?? undefined })), shifts: shiftResult.rows.map((row) => ({ id: row.id, branchId: row.branch_id, label: row.label, startsAt: row.starts_at, endsAt: row.ends_at, status: row.status, assignments: assignmentsByShift.get(row.id) ?? [] })), tasks: taskResult.rows.map(mapTask) };
     },
     async createStaff(actor, input: CreateStaffInput, requestId) {
-      operationsWrite(actor, 'staff:write'); assertBranchScope(actor, input.branchId); assert(input.displayName.trim().length >= 2, 'VALIDATION_ERROR', 'Staff display name is required'); assert(input.roleCodes.length > 0, 'VALIDATION_ERROR', 'At least one role is required');
+      assertPermission(actor, 'staff:write', input.branchId); assert(input.displayName.trim().length >= 2, 'VALIDATION_ERROR', 'Staff display name is required'); assert(input.roleCodes.length > 0, 'VALIDATION_ERROR', 'At least one role is required');
 
       return transaction(async (client) => {
         const id = `staff_${randomUUID().slice(0, 8)}`;
@@ -137,7 +157,7 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
       });
     },
     async createShift(actor, input: CreateShiftInput, requestId) {
-      operationsWrite(actor, 'shift:write'); assertBranchScope(actor, input.branchId); assert(new Date(input.startsAt).getTime() < new Date(input.endsAt).getTime(), 'VALIDATION_ERROR', 'Shift must end after it starts');
+      assertPermission(actor, 'shift:write', input.branchId); assert(new Date(input.startsAt).getTime() < new Date(input.endsAt).getTime(), 'VALIDATION_ERROR', 'Shift must end after it starts');
 
       return transaction(async (client) => {
         const overlap = await client.query('SELECT 1 FROM shifts WHERE branch_id = $1 AND status <> \'CANCELLED\' AND starts_at < $3 AND ends_at > $2 LIMIT 1', [input.branchId, input.startsAt, input.endsAt]);
@@ -152,10 +172,10 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
       });
     },
     async assignShift(actor, shiftId, input: CreateAssignmentInput, requestId) {
-      operationsWrite(actor, 'shift:write');
+
 
       return transaction(async (client) => {
-        const shift = await getShift(client, shiftId); assertBranchScope(actor, shift.branch_id); const staff = await getStaffById(client, input.staffId); assert(staff.branchId === shift.branch_id, 'OUT_OF_SCOPE', 'Staff belongs to another branch', 403); assert(staff.roleCodes.includes(input.roleCode), 'VALIDATION_ERROR', 'Staff does not hold the selected role');
+        const shift = await getShift(client, shiftId); assertPermission(actor, 'shift:write', shift.branch_id); const staff = await getStaffById(client, input.staffId); assert(staff.branchId === shift.branch_id, 'OUT_OF_SCOPE', 'Staff belongs to another branch', 403); assert(staff.roleCodes.includes(input.roleCode), 'VALIDATION_ERROR', 'Staff does not hold the selected role');
 
  if (input.stationCode) assert(staff.stationCodes.includes(input.stationCode), 'VALIDATION_ERROR', 'Staff is not assigned to this station');
         const id = `assignment_${randomUUID().slice(0, 8)}`; const result = await client.query<{ id: string; shift_id: string; staff_id: string; role_code: RoleCode; station_code?: string; status: ShiftAssignment['status'] }>('INSERT INTO shift_assignments (id, shift_id, staff_id, role_code, station_code) VALUES ($1, $2, $3, $4, $5) RETURNING id, shift_id, staff_id, role_code, station_code, status', [id, shiftId, input.staffId, input.roleCode, input.stationCode ?? null]); await audit(client, actor, requestId, 'SHIFT_ASSIGNED', 'SHIFT_ASSIGNMENT', id, shift.branch_id); await notification(client, shift.branch_id, 'SHIFT_ASSIGNED', 'SHIFT_ASSIGNMENT', id, { staffId: input.staffId }); const row = result.rows[0];
@@ -164,7 +184,7 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
       });
     },
     async createStationAssignment(actor, staffId, input: CreateStationAssignmentInput, requestId) {
-      operationsWrite(actor, 'shift:write'); assertBranchScope(actor, input.branchId);
+      assertPermission(actor, 'shift:write', input.branchId);
 
       return transaction(async (client) => {
         const staff = await getStaffById(client, staffId);
@@ -185,7 +205,7 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
       });
     },
     async createTask(actor, input: CreateTaskInput, requestId) {
-      operationsWrite(actor, 'task:write'); assertBranchScope(actor, input.branchId);
+      assertPermission(actor, 'task:write', input.branchId);
 
  if (input.ownerId) { const owner = await getStaffById(pool, input.ownerId); assert(owner.branchId === input.branchId, 'OUT_OF_SCOPE', 'Task owner belongs to another branch', 403); }
 
@@ -196,10 +216,10 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
  return mapTask(result.rows[0]); });
     },
     async commandTask(actor, taskId, command, input, requestId) {
-      operationsWrite(actor, 'task:write');
+
 
       return transaction(async (client) => {
-        const row = await getTask(client, taskId); assertBranchScope(actor, row.branch_id);
+        const row = await getTask(client, taskId); assertPermission(actor, 'task:write', row.branch_id);
 
  if (command === 'claim') { assert(row.status === 'OPEN' || row.status === 'ESCALATED', 'CONFLICT', 'Only open or escalated tasks can be claimed', 409); row.owner_id = actor.id; row.status = 'CLAIMED'; }
 
@@ -227,7 +247,7 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
       });
     },
     async getMasterData(actor, branchId): Promise<MasterDataOverview> {
-      assertBranchScope(actor, branchId); const rid = restaurantId(actor);
+      assertBranchScope(actor, branchId); const rid = await branchRestaurant(pool, branchId);
 
  const [ingredients, suppliers, categories, items, versions, modifiers, options, recipes, lines, units, allergens] = await Promise.all([
         pool.query('SELECT id, name, purchase_unit, stock_unit, purchase_to_stock, standard_cost, status FROM ingredients WHERE restaurant_id = $1 ORDER BY name', [rid]), pool.query('SELECT id, code, name, status FROM suppliers WHERE restaurant_id = $1 ORDER BY name', [rid]), pool.query('SELECT id, name, sort_order, status FROM menu_categories WHERE restaurant_id = $1 ORDER BY sort_order, name', [rid]), pool.query('SELECT id, category_id, name, description, price, currency, status, allergen_codes, station_code, published_version_id FROM menu_items WHERE restaurant_id = $1 ORDER BY name', [rid]), pool.query('SELECT id, menu_item_id, version, price, effective_from, status FROM menu_versions WHERE menu_item_id IN (SELECT id FROM menu_items WHERE restaurant_id = $1) ORDER BY version DESC', [rid]), pool.query('SELECT id, menu_item_id, name, required FROM modifier_groups WHERE menu_item_id IN (SELECT id FROM menu_items WHERE restaurant_id = $1)', [rid]), pool.query('SELECT id, modifier_group_id, label, price_delta FROM modifier_options WHERE modifier_group_id IN (SELECT id FROM modifier_groups WHERE menu_item_id IN (SELECT id FROM menu_items WHERE restaurant_id = $1))', [rid]), pool.query('SELECT id, menu_item_id, version, status, station_code, published_at FROM recipe_versions WHERE menu_item_id IN (SELECT id FROM menu_items WHERE restaurant_id = $1) ORDER BY version DESC', [rid]), pool.query('SELECT rl.recipe_version_id, rl.ingredient_id, rl.quantity, rl.unit, rl.canonical_quantity FROM recipe_lines rl JOIN recipe_versions rv ON rv.id = rl.recipe_version_id JOIN menu_items mi ON mi.id = rv.menu_item_id WHERE mi.restaurant_id = $1', [rid]), pool.query('SELECT code, dimension, to_base, status FROM unit_catalog WHERE status = \'ACTIVE\' ORDER BY code'), pool.query('SELECT code, label, status FROM allergens WHERE status = \'ACTIVE\' ORDER BY code')
@@ -351,20 +371,21 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
  // SAFETY: The returned version is locked, scoped to the actor restaurant, and its lines were read by recipe_version_id.
  return { id: row.id, menuItemId: row.menu_item_id, version: row.version, status: row.status, stationCode: row.station_code, publishedAt: row.published_at, lines: lines.rows.map((line): RecipeLine => ({ ingredientId: line.ingredient_id, quantity: Number(line.quantity), unit: line.unit, canonicalQuantity: line.canonical_quantity === null || line.canonical_quantity === undefined ? undefined : Number(line.canonical_quantity) })) } as RecipeVersion; }); },
     async getBohWorkspace(actor, branchId): Promise<BohWorkspace> {
-      assertBranchScope(actor, branchId);
+      assertPermission(actor, 'boh:read', branchId);
+      const restaurant = await branchRestaurant(pool, branchId);
 
       const [poRows, poLineRows, receiptRows, receiptLineRows, balanceRows, requestRows, requestLineRows, countRows, countLineRows, wastageRows, ledgerRows] = await Promise.all([
         pool.query('SELECT id, branch_id, supplier_id, status, created_at, updated_at FROM purchase_orders WHERE branch_id = $1 ORDER BY updated_at DESC', [branchId]),
         pool.query('SELECT pol.id, pol.purchase_order_id, pol.ingredient_id, pol.ordered_quantity, pol.received_quantity, pol.unit FROM purchase_order_lines pol JOIN purchase_orders po ON po.id = pol.purchase_order_id WHERE po.branch_id = $1', [branchId]),
         pool.query('SELECT id, branch_id, purchase_order_id, status, confirmed_at, created_at FROM goods_receipts WHERE branch_id = $1 ORDER BY created_at DESC', [branchId]),
         pool.query('SELECT grl.goods_receipt_id, grl.ingredient_id, grl.accepted_quantity, grl.damaged_quantity, grl.rejected_quantity, grl.unit, grl.note FROM goods_receipt_lines grl JOIN goods_receipts gr ON gr.id = grl.goods_receipt_id WHERE gr.branch_id = $1', [branchId]),
-        pool.query('SELECT sb.location_id, sl.branch_id, sl.label AS location_label, sl.kind AS location_kind, sb.ingredient_id, sb.quantity, COALESCE(srp.reorder_point, 0) AS reorder_point, sb.unit, sb.updated_at FROM stock_balances sb JOIN stock_locations sl ON sl.id = sb.location_id LEFT JOIN stock_reorder_points srp ON srp.location_id = sb.location_id AND srp.ingredient_id = sb.ingredient_id WHERE sl.branch_id = $1 OR sl.kind = \'WAREHOUSE\'', [branchId]),
+        pool.query('SELECT sb.location_id, sl.branch_id, sl.label AS location_label, sl.kind AS location_kind, sb.ingredient_id, sb.quantity, COALESCE(srp.reorder_point, 0) AS reorder_point, sb.unit, sb.updated_at FROM stock_balances sb JOIN stock_locations sl ON sl.id = sb.location_id LEFT JOIN stock_reorder_points srp ON srp.location_id = sb.location_id AND srp.ingredient_id = sb.ingredient_id WHERE sl.branch_id = $1 OR (sl.kind = \'WAREHOUSE\' AND sl.restaurant_id = $2)', [branchId, restaurant]),
         pool.query('SELECT sr.id, sr.from_location_id, sr.to_location_id, sr.status, sr.reason, sr.created_at, sr.updated_at FROM stock_requests sr JOIN stock_locations sl ON sl.id = sr.to_location_id WHERE sl.branch_id = $1 ORDER BY sr.updated_at DESC', [branchId]),
         pool.query('SELECT srl.stock_request_id, srl.ingredient_id, srl.requested_quantity, srl.approved_quantity, srl.shipped_quantity, srl.received_quantity, srl.unit FROM stock_request_lines srl JOIN stock_requests sr ON sr.id = srl.stock_request_id JOIN stock_locations sl ON sl.id = sr.to_location_id WHERE sl.branch_id = $1', [branchId]),
         pool.query('SELECT id, branch_id, business_date, status, submitted_at, created_at FROM daily_counts WHERE branch_id = $1 ORDER BY business_date DESC', [branchId]),
         pool.query('SELECT dcl.daily_count_id, dcl.ingredient_id, dcl.opening_quantity, dcl.received_quantity, dcl.theoretical_sold_quantity, dcl.theoretical_sold_status, dcl.closing_quantity, dcl.variance_quantity, dcl.unit FROM daily_count_lines dcl JOIN daily_counts dc ON dc.id = dcl.daily_count_id WHERE dc.branch_id = $1', [branchId]),
         pool.query('SELECT id, branch_id, ingredient_id, quantity, unit, reason, standard_price, value, status, note, created_at FROM wastage_records WHERE branch_id = $1 ORDER BY created_at DESC', [branchId]),
-        pool.query('SELECT il.id, il.location_id, il.ingredient_id, il.quantity_delta, il.unit, il.event_type, il.source_type, il.source_id, il.created_at FROM inventory_ledger il JOIN stock_locations sl ON sl.id = il.location_id WHERE sl.branch_id = $1 OR sl.kind = \'WAREHOUSE\' ORDER BY il.created_at DESC LIMIT 100', [branchId])
+        pool.query('SELECT il.id, il.location_id, il.ingredient_id, il.quantity_delta, il.unit, il.event_type, il.source_type, il.source_id, il.created_at FROM inventory_ledger il JOIN stock_locations sl ON sl.id = il.location_id WHERE sl.branch_id = $1 OR (sl.kind = \'WAREHOUSE\' AND sl.restaurant_id = $2) ORDER BY il.created_at DESC LIMIT 100', [branchId, restaurant])
       ]);
 
       // SAFETY: The query selects every column in this domain row shape, and the repository maps numeric values explicitly below.
@@ -397,11 +418,9 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
       };
     },
     async getDashboardReport(actor, filters: DashboardFilters): Promise<DashboardReport> {
-      assertPermission(actor, 'dashboard:read');
-
       assert(filters.branchIds.length > 0, 'VALIDATION_ERROR', 'At least one branch is required');
 
-      filters.branchIds.forEach((branchId) => assertBranchScope(actor, branchId));
+      filters.branchIds.forEach((branchId) => assertPermission(actor, 'dashboard:read', branchId));
 
       const [balanceRows, ledgerRows, purchaseOrderRows, stockRequestRows, wastageRows, countRows, countLineRows] = await Promise.all([
         pool.query<{ location_id: string; branch_id?: string; location_label: string; location_kind: 'WAREHOUSE' | 'BRANCH'; ingredient_id: string; quantity: NumericRow; reorder_point: NumericRow; unit: string; updated_at: string }>('SELECT sb.location_id, sl.branch_id, sl.label AS location_label, sl.kind AS location_kind, sb.ingredient_id, sb.quantity, COALESCE(srp.reorder_point, 0) AS reorder_point, sb.unit, sb.updated_at FROM stock_balances sb JOIN stock_locations sl ON sl.id = sb.location_id LEFT JOIN stock_reorder_points srp ON srp.location_id = sb.location_id AND srp.ingredient_id = sb.ingredient_id WHERE sl.branch_id = ANY($1::text[])', [filters.branchIds]),
@@ -426,12 +445,17 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
       return buildDashboardReport([workspace], filters);
     },
     async createPurchaseOrder(actor, input: CreatePurchaseOrderInput, requestId, idempotencyKey) {
-      write(actor); assertBranchScope(actor, input.branchId); assert(input.lines.length > 0, 'VALIDATION_ERROR', 'Purchase order needs at least one line'); const rid = restaurantId(actor);
+      assertPermission(actor, 'po:write', input.branchId); assert(input.lines.length > 0, 'VALIDATION_ERROR', 'Purchase order needs at least one line'); const rid = await branchRestaurant(pool, input.branchId);
 
       return transaction(async (client) => {
         const old = await replay<PurchaseOrder>(client, actor, idempotencyKey, 'PURCHASE_ORDER_CREATE');
 
- if (old) return old;
+        if (old) {
+          assert(old.branchId === input.branchId, 'CONFLICT', 'Idempotency key already used', 409);
+
+          return old;
+        }
+
         const supplier = await client.query('SELECT id FROM suppliers WHERE id = $1 AND restaurant_id = $2 AND status = \'ACTIVE\'', [input.supplierId, rid]); assert(supplier.rowCount, 'NOT_FOUND', 'Supplier not found', 404);
         const id = `po_${randomUUID().slice(0, 8)}`; await client.query('INSERT INTO purchase_orders (id, restaurant_id, branch_id, supplier_id) VALUES ($1, $2, $3, $4)', [id, rid, input.branchId, input.supplierId]); const lines: PurchaseOrder['lines'] = [];
 
@@ -443,23 +467,37 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
       });
     },
     async commandPurchaseOrder(actor, purchaseOrderId, command, requestId, idempotencyKey) {
-      write(actor);
+      return transaction(async (client) => { const po = await client.query<{ id: string; branch_id: string; supplier_id: string; status: PurchaseOrder['status']; created_at: string; updated_at: string }>('SELECT id, branch_id, supplier_id, status, created_at, updated_at FROM purchase_orders WHERE id = $1 FOR UPDATE', [purchaseOrderId]); assert(po.rowCount, 'NOT_FOUND', 'Purchase order not found', 404); assertPermission(actor, 'po:write', po.rows[0].branch_id);
+ const old = await replay<PurchaseOrder>(client, actor, idempotencyKey, `PURCHASE_ORDER_${command.toUpperCase()}`);
 
- return transaction(async (client) => { const old = await replay<PurchaseOrder>(client, actor, idempotencyKey, `PURCHASE_ORDER_${command.toUpperCase()}`);
+ if (old) {
+   assert(old.id === purchaseOrderId, 'CONFLICT', 'Idempotency key already used', 409);
 
- if (old) return old; const po = await client.query<{ id: string; branch_id: string; supplier_id: string; status: PurchaseOrder['status']; created_at: string; updated_at: string }>('SELECT id, branch_id, supplier_id, status, created_at, updated_at FROM purchase_orders WHERE id = $1 FOR UPDATE', [purchaseOrderId]); assert(po.rowCount, 'NOT_FOUND', 'Purchase order not found', 404); assertBranchScope(actor, po.rows[0].branch_id); const nextStatus: PurchaseOrder['status'] = command === 'send' ? 'SENT' : 'CANCELLED'; assert(command === 'send' ? po.rows[0].status === 'DRAFT' : (po.rows[0].status === 'DRAFT' || po.rows[0].status === 'SENT'), 'CONFLICT', 'Purchase order cannot transition from this state', 409); await client.query('UPDATE purchase_orders SET status = $2, updated_at = now() WHERE id = $1', [purchaseOrderId, nextStatus]); const lines = await client.query('SELECT id, ingredient_id, ordered_quantity, received_quantity, unit FROM purchase_order_lines WHERE purchase_order_id = $1', [purchaseOrderId]); const response: PurchaseOrder = { id: po.rows[0].id, branchId: po.rows[0].branch_id, supplierId: po.rows[0].supplier_id, status: nextStatus, lines: lines.rows.map((line) => ({ id: line.id, ingredientId: line.ingredient_id, orderedQuantity: Number(line.ordered_quantity), receivedQuantity: Number(line.received_quantity), unit: line.unit })), createdAt: po.rows[0].created_at, updatedAt: new Date().toISOString() }; await audit(client, actor, requestId, `PURCHASE_ORDER_${command.toUpperCase()}`, 'PURCHASE_ORDER', purchaseOrderId, po.rows[0].branch_id); await remember(client, actor, idempotencyKey, `PURCHASE_ORDER_${command.toUpperCase()}`, response);
+   return old;
+ }
+
+ const nextStatus: PurchaseOrder['status'] = command === 'send' ? 'SENT' : 'CANCELLED'; assert(command === 'send' ? po.rows[0].status === 'DRAFT' : (po.rows[0].status === 'DRAFT' || po.rows[0].status === 'SENT'), 'CONFLICT', 'Purchase order cannot transition from this state', 409); await client.query('UPDATE purchase_orders SET status = $2, updated_at = now() WHERE id = $1', [purchaseOrderId, nextStatus]); const lines = await client.query('SELECT id, ingredient_id, ordered_quantity, received_quantity, unit FROM purchase_order_lines WHERE purchase_order_id = $1', [purchaseOrderId]); const response: PurchaseOrder = { id: po.rows[0].id, branchId: po.rows[0].branch_id, supplierId: po.rows[0].supplier_id, status: nextStatus, lines: lines.rows.map((line) => ({ id: line.id, ingredientId: line.ingredient_id, orderedQuantity: Number(line.ordered_quantity), receivedQuantity: Number(line.received_quantity), unit: line.unit })), createdAt: po.rows[0].created_at, updatedAt: new Date().toISOString() }; await audit(client, actor, requestId, `PURCHASE_ORDER_${command.toUpperCase()}`, 'PURCHASE_ORDER', purchaseOrderId, po.rows[0].branch_id); await remember(client, actor, idempotencyKey, `PURCHASE_ORDER_${command.toUpperCase()}`, response);
 
  return response; });
     },
     async confirmGoodsReceipt(actor, input: ConfirmGoodsReceiptInput, requestId, idempotencyKey) {
-      write(actor); assertBranchScope(actor, input.branchId); assert(input.lines.length > 0, 'VALIDATION_ERROR', 'Receipt needs at least one line');
+      assertPermission(actor, 'receipt:confirm', input.branchId); assert(input.lines.length > 0, 'VALIDATION_ERROR', 'Receipt needs at least one line');
 
       return transaction(async (client) => {
         const old = await replay<GoodsReceipt>(client, actor, idempotencyKey, 'GOODS_RECEIPT_CONFIRM');
 
- if (old) return old;
+        if (old) {
+          assert(old.branchId === input.branchId && old.purchaseOrderId === input.purchaseOrderId, 'CONFLICT', 'Idempotency key already used', 409);
+
+          return old;
+        }
+
         const po = await client.query<{ id: string; status: PurchaseOrder['status']; branch_id: string }>('SELECT id, status, branch_id FROM purchase_orders WHERE id = $1 AND branch_id = $2 FOR UPDATE', [input.purchaseOrderId, input.branchId]); assert(po.rowCount, 'NOT_FOUND', 'Purchase order not found', 404); assert(po.rows[0].status !== 'CANCELLED' && po.rows[0].status !== 'RECEIVED', 'CONFLICT', 'Purchase order cannot receive more goods', 409);
-        const warehouse = await client.query<{ id: string }>('SELECT id FROM stock_locations WHERE kind = \'WAREHOUSE\' AND status = \'ACTIVE\' ORDER BY id LIMIT 1 FOR UPDATE'); assert(warehouse.rowCount, 'CONFLICT', 'Warehouse location is not configured', 409); const receiptId = `receipt_${randomUUID().slice(0, 8)}`; await client.query('INSERT INTO goods_receipts (id, branch_id, purchase_order_id, status, confirmed_at) VALUES ($1, $2, $3, \'CONFIRMED\', now())', [receiptId, input.branchId, input.purchaseOrderId]);
+
+        const warehouse = await client.query<{ id: string }>(`SELECT location.id FROM stock_locations location JOIN branches branch ON branch.restaurant_id = location.restaurant_id
+          WHERE branch.id = $1 AND location.kind = 'WAREHOUSE' AND location.status = 'ACTIVE' ORDER BY location.id LIMIT 1 FOR UPDATE OF location`, [input.branchId]);
+
+ assert(warehouse.rowCount, 'CONFLICT', 'Warehouse location is not configured', 409); const receiptId = `receipt_${randomUUID().slice(0, 8)}`; await client.query('INSERT INTO goods_receipts (id, branch_id, purchase_order_id, status, confirmed_at) VALUES ($1, $2, $3, \'CONFIRMED\', now())', [receiptId, input.branchId, input.purchaseOrderId]);
 
         for (const line of input.lines) { const total = line.acceptedQuantity + line.damagedQuantity + line.rejectedQuantity; assert(total > 0, 'VALIDATION_ERROR', 'Receipt quantity must be greater than zero'); const orderLine = await client.query<{ id: string; ordered_quantity: NumericRow; received_quantity: NumericRow }>('SELECT id, ordered_quantity, received_quantity FROM purchase_order_lines WHERE purchase_order_id = $1 AND ingredient_id = $2 FOR UPDATE', [input.purchaseOrderId, line.ingredientId]); assert(orderLine.rowCount, 'VALIDATION_ERROR', 'Receipt line is not on the purchase order'); assert(Number(orderLine.rows[0].received_quantity) + total <= Number(orderLine.rows[0].ordered_quantity), 'CONFLICT', 'Receipt exceeds ordered quantity', 409); await client.query('INSERT INTO goods_receipt_lines (goods_receipt_id, ingredient_id, accepted_quantity, damaged_quantity, rejected_quantity, unit, note) VALUES ($1, $2, $3, $4, $5, $6, $7)', [receiptId, line.ingredientId, line.acceptedQuantity, line.damagedQuantity, line.rejectedQuantity, line.unit, line.note ?? null]); await client.query('UPDATE purchase_order_lines SET received_quantity = received_quantity + $3 WHERE id = $1 AND purchase_order_id = $2', [orderLine.rows[0].id, input.purchaseOrderId, total]);
 
@@ -471,24 +509,39 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
       });
     },
     async createStockRequest(actor, input: CreateStockRequestInput, requestId, idempotencyKey) {
-      write(actor); assert(input.lines.length > 0 && input.reason.trim().length >= 3, 'VALIDATION_ERROR', 'Stock request needs a reason and line');
+      assert(input.lines.length > 0 && input.reason.trim().length >= 3, 'VALIDATION_ERROR', 'Stock request needs a reason and line');
 
-      return transaction(async (client) => { const old = await replay<StockRequest>(client, actor, idempotencyKey, 'STOCK_REQUEST_CREATE');
+      return transaction(async (client) => {
+        const destination = await transferBranch(client, input.fromLocationId, input.toLocationId);
+        assertPermission(actor, 'stock-request:submit', destination.branch_id);
+        const old = await replay<StockRequest>(client, actor, idempotencyKey, 'STOCK_REQUEST_CREATE');
 
- if (old) return old; const locations = await client.query<{ id: string; branch_id?: string }>('SELECT id, branch_id FROM stock_locations WHERE id = ANY($1::text[]) AND status = \'ACTIVE\'', [[input.fromLocationId, input.toLocationId]]); assert(locations.rowCount === 2, 'NOT_FOUND', 'Stock location not found', 404); const destination = locations.rows.find((row) => row.id === input.toLocationId); assert(destination?.branch_id, 'VALIDATION_ERROR', 'Destination must be a branch location'); assertBranchScope(actor, destination.branch_id); const id = `request_${randomUUID().slice(0, 8)}`; await client.query('INSERT INTO stock_requests (id, from_location_id, to_location_id, reason) VALUES ($1, $2, $3, $4)', [id, input.fromLocationId, input.toLocationId, input.reason.trim()]); const lines: StockRequest['lines'] = [];
+        if (old) {
+          assert(old.fromLocationId === input.fromLocationId && old.toLocationId === input.toLocationId, 'CONFLICT', 'Idempotency key already used', 409);
 
- for (const line of input.lines) { assert(line.requestedQuantity > 0, 'VALIDATION_ERROR', 'Requested quantity must be greater than zero'); await client.query('INSERT INTO stock_request_lines (stock_request_id, ingredient_id, requested_quantity, unit) VALUES ($1, $2, $3, $4)', [id, line.ingredientId, line.requestedQuantity, line.unit]); lines.push({ ingredientId: line.ingredientId, requestedQuantity: line.requestedQuantity, unit: line.unit }); }
+          return old;
+        }
+
+        const id = `request_${randomUUID().slice(0, 8)}`; await client.query('INSERT INTO stock_requests (id, from_location_id, to_location_id, reason) VALUES ($1, $2, $3, $4)', [id, input.fromLocationId, input.toLocationId, input.reason.trim()]); const lines: StockRequest['lines'] = [];
+
+ for (const line of input.lines) { assert(line.requestedQuantity > 0, 'VALIDATION_ERROR', 'Requested quantity must be greater than zero'); const ingredient = await client.query("SELECT 1 FROM ingredients WHERE id = $1 AND restaurant_id = $2 AND status = 'ACTIVE'", [line.ingredientId, destination.restaurant_id]); assert(ingredient.rowCount, 'NOT_FOUND', 'Ingredient not found', 404); await client.query('INSERT INTO stock_request_lines (stock_request_id, ingredient_id, requested_quantity, unit) VALUES ($1, $2, $3, $4)', [id, line.ingredientId, line.requestedQuantity, line.unit]); lines.push({ ingredientId: line.ingredientId, requestedQuantity: line.requestedQuantity, unit: line.unit }); }
 
  const now = new Date().toISOString(); const response: StockRequest = { id, fromLocationId: input.fromLocationId, toLocationId: input.toLocationId, status: 'REQUESTED', lines, reason: input.reason.trim(), createdAt: now, updatedAt: now }; await audit(client, actor, requestId, 'STOCK_REQUEST_CREATED', 'STOCK_REQUEST', id, destination.branch_id); await remember(client, actor, idempotencyKey, 'STOCK_REQUEST_CREATE', response);
 
  return response; });
     },
     async commandStockRequest(actor, requestIdId, command, input) {
-      write(actor);
+      return transaction(async (client) => { const result = await client.query<{ id: string; from_location_id: string; to_location_id: string; status: StockRequest['status']; reason: string; created_at: string; updated_at: string }>('SELECT sr.id, sr.from_location_id, sr.to_location_id, sr.status, sr.reason, sr.created_at, sr.updated_at FROM stock_requests sr JOIN stock_locations sl ON sl.id = sr.to_location_id WHERE sr.id = $1 FOR UPDATE', [requestIdId]); assert(result.rowCount, 'NOT_FOUND', 'Stock request not found', 404); const request = result.rows[0]; const destination = await transferBranch(client, request.from_location_id, request.to_location_id);
+        assertPermission(actor, command === 'accept' ? 'stock-request:accept' : 'stock-request:fulfill', destination.branch_id);
+        const old = await replay<StockRequest>(client, actor, input.idempotencyKey, `STOCK_REQUEST_${command.toUpperCase()}`);
 
-      return transaction(async (client) => { const old = await replay<StockRequest>(client, actor, input.idempotencyKey, `STOCK_REQUEST_${command.toUpperCase()}`);
+        if (old) {
+          assert(old.id === request.id, 'CONFLICT', 'Idempotency key already used', 409);
 
- if (old) return old; const result = await client.query<{ id: string; from_location_id: string; to_location_id: string; status: StockRequest['status']; reason: string; created_at: string; updated_at: string }>('SELECT sr.id, sr.from_location_id, sr.to_location_id, sr.status, sr.reason, sr.created_at, sr.updated_at FROM stock_requests sr JOIN stock_locations sl ON sl.id = sr.to_location_id WHERE sr.id = $1 FOR UPDATE', [requestIdId]); assert(result.rowCount, 'NOT_FOUND', 'Stock request not found', 404); const request = result.rows[0]; const destination = await client.query<{ branch_id: string }>('SELECT branch_id FROM stock_locations WHERE id = $1', [request.to_location_id]); assert(destination.rowCount && destination.rows[0].branch_id, 'VALIDATION_ERROR', 'Destination must be a branch location'); assertBranchScope(actor, destination.rows[0].branch_id); const linesResult = await client.query<{ ingredient_id: string; requested_quantity: NumericRow; approved_quantity?: NumericRow; shipped_quantity?: NumericRow; received_quantity?: NumericRow; unit: string }>('SELECT ingredient_id, requested_quantity, approved_quantity, shipped_quantity, received_quantity, unit FROM stock_request_lines WHERE stock_request_id = $1 FOR UPDATE', [request.id]);
+          return old;
+        }
+
+        const linesResult = await client.query<{ ingredient_id: string; requested_quantity: NumericRow; approved_quantity?: NumericRow; shipped_quantity?: NumericRow; received_quantity?: NumericRow; unit: string }>('SELECT ingredient_id, requested_quantity, approved_quantity, shipped_quantity, received_quantity, unit FROM stock_request_lines WHERE stock_request_id = $1 FOR UPDATE', [request.id]);
 
  if (command === 'approve') { assert(request.status === 'REQUESTED', 'CONFLICT', 'Only requested stock transfers can be approved', 409); await client.query('UPDATE stock_requests SET status = \'APPROVED\', updated_at = now() WHERE id = $1', [request.id]); await client.query('UPDATE stock_request_lines SET approved_quantity = requested_quantity WHERE stock_request_id = $1', [request.id]); }
 
@@ -506,16 +559,22 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
 
  await client.query('UPDATE stock_request_lines SET received_quantity = shipped_quantity WHERE stock_request_id = $1', [request.id]); await client.query('UPDATE stock_requests SET status = \'CLOSED\', updated_at = now() WHERE id = $1', [request.id]); }
 
- const updated = await client.query('SELECT id, from_location_id, to_location_id, status, reason, created_at, updated_at FROM stock_requests WHERE id = $1', [request.id]); const updatedLines = await client.query('SELECT ingredient_id, requested_quantity, approved_quantity, shipped_quantity, received_quantity, unit FROM stock_request_lines WHERE stock_request_id = $1', [request.id]); const response: StockRequest = { id: updated.rows[0].id, fromLocationId: updated.rows[0].from_location_id, toLocationId: updated.rows[0].to_location_id, status: updated.rows[0].status, reason: updated.rows[0].reason, lines: updatedLines.rows.map((line) => ({ ingredientId: line.ingredient_id, requestedQuantity: Number(line.requested_quantity), approvedQuantity: line.approved_quantity === null ? undefined : Number(line.approved_quantity), shippedQuantity: line.shipped_quantity === null ? undefined : Number(line.shipped_quantity), receivedQuantity: line.received_quantity === null ? undefined : Number(line.received_quantity), unit: line.unit })), createdAt: updated.rows[0].created_at, updatedAt: updated.rows[0].updated_at }; await audit(client, actor, requestIdId, `STOCK_REQUEST_${command.toUpperCase()}`, 'STOCK_REQUEST', request.id, destination.rows[0].branch_id); await remember(client, actor, input.idempotencyKey, `STOCK_REQUEST_${command.toUpperCase()}`, response);
+ const updated = await client.query('SELECT id, from_location_id, to_location_id, status, reason, created_at, updated_at FROM stock_requests WHERE id = $1', [request.id]); const updatedLines = await client.query('SELECT ingredient_id, requested_quantity, approved_quantity, shipped_quantity, received_quantity, unit FROM stock_request_lines WHERE stock_request_id = $1', [request.id]); const response: StockRequest = { id: updated.rows[0].id, fromLocationId: updated.rows[0].from_location_id, toLocationId: updated.rows[0].to_location_id, status: updated.rows[0].status, reason: updated.rows[0].reason, lines: updatedLines.rows.map((line) => ({ ingredientId: line.ingredient_id, requestedQuantity: Number(line.requested_quantity), approvedQuantity: line.approved_quantity === null ? undefined : Number(line.approved_quantity), shippedQuantity: line.shipped_quantity === null ? undefined : Number(line.shipped_quantity), receivedQuantity: line.received_quantity === null ? undefined : Number(line.received_quantity), unit: line.unit })), createdAt: updated.rows[0].created_at, updatedAt: updated.rows[0].updated_at }; await audit(client, actor, requestIdId, `STOCK_REQUEST_${command.toUpperCase()}`, 'STOCK_REQUEST', request.id, destination.branch_id); await remember(client, actor, input.idempotencyKey, `STOCK_REQUEST_${command.toUpperCase()}`, response);
 
  return response; });
     },
     async createDailyCount(actor, input: CreateDailyCountInput, requestId, idempotencyKey) {
-      write(actor); assertBranchScope(actor, input.branchId);
+      assertPermission(actor, 'inventory:count', input.branchId);
 
  return transaction(async (client) => { const old = await replay<DailyCount>(client, actor, idempotencyKey, 'DAILY_COUNT_CREATE');
 
- if (old) return old; const id = `count_${randomUUID().slice(0, 8)}`; await client.query('INSERT INTO daily_counts (id, branch_id, business_date) VALUES ($1, $2, $3)', [id, input.branchId, input.businessDate]); const lines: DailyCount['lines'] = [];
+ if (old) {
+   assert(old.branchId === input.branchId, 'CONFLICT', 'Idempotency key already used', 409);
+
+   return old;
+ }
+
+ const id = `count_${randomUUID().slice(0, 8)}`; await client.query('INSERT INTO daily_counts (id, branch_id, business_date) VALUES ($1, $2, $3)', [id, input.branchId, input.businessDate]); const lines: DailyCount['lines'] = [];
 
  for (const line of input.lines) { const status = line.theoreticalSoldQuantity === undefined ? 'INCOMPLETE_THEORY' : 'AVAILABLE'; const variance = status === 'AVAILABLE' ? line.closingQuantity - (line.openingQuantity + line.receivedQuantity - line.theoreticalSoldQuantity!) : 0; await client.query('INSERT INTO daily_count_lines (daily_count_id, ingredient_id, opening_quantity, received_quantity, theoretical_sold_quantity, theoretical_sold_status, closing_quantity, variance_quantity, unit) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)', [id, line.ingredientId, line.openingQuantity, line.receivedQuantity, line.theoreticalSoldQuantity ?? null, status, line.closingQuantity, variance, line.unit]); lines.push({ ...line, varianceQuantity: variance, theoreticalSoldStatus: status }); }
 
@@ -523,28 +582,48 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
 
  return response; });
     },
-    async submitDailyCount(actor, countId, requestId, idempotencyKey) { write(actor);
+    async submitDailyCount(actor, countId, requestId, idempotencyKey) {
+      return transaction(async (client) => { const count = await client.query<{ id: string; branch_id: string; business_date: string; status: DailyCount['status']; created_at: string; submitted_at?: string }>('SELECT id, branch_id, business_date, status, created_at, submitted_at FROM daily_counts WHERE id = $1 FOR UPDATE', [countId]); assert(count.rowCount, 'NOT_FOUND', 'Daily count not found', 404);
+        assertPermission(actor, 'inventory:count', count.rows[0].branch_id);
+        const old = await replay<DailyCount>(client, actor, idempotencyKey, 'DAILY_COUNT_SUBMIT');
 
- return transaction(async (client) => { const old = await replay<DailyCount>(client, actor, idempotencyKey, 'DAILY_COUNT_SUBMIT');
+        if (old) {
+          assert(old.id === countId, 'CONFLICT', 'Idempotency key already used', 409);
 
- if (old) return old; const count = await client.query<{ id: string; branch_id: string; business_date: string; status: DailyCount['status']; created_at: string; submitted_at?: string }>('SELECT id, branch_id, business_date, status, created_at, submitted_at FROM daily_counts WHERE id = $1 FOR UPDATE', [countId]); assert(count.rowCount, 'NOT_FOUND', 'Daily count not found', 404); assertBranchScope(actor, count.rows[0].branch_id); assert(count.rows[0].status === 'DRAFT' || count.rows[0].status === 'REJECTED', 'CONFLICT', 'Daily count cannot be submitted in this state', 409); await client.query('UPDATE daily_counts SET status = \'SUBMITTED\', submitted_at = now() WHERE id = $1', [countId]); const lines = await client.query('SELECT ingredient_id, opening_quantity, received_quantity, theoretical_sold_quantity, theoretical_sold_status, closing_quantity, variance_quantity, unit FROM daily_count_lines WHERE daily_count_id = $1', [countId]);
+          return old;
+        }
+
+ assert(count.rows[0].status === 'DRAFT' || count.rows[0].status === 'REJECTED', 'CONFLICT', 'Daily count cannot be submitted in this state', 409); await client.query('UPDATE daily_counts SET status = \'SUBMITTED\', submitted_at = now() WHERE id = $1', [countId]); const lines = await client.query('SELECT ingredient_id, opening_quantity, received_quantity, theoretical_sold_quantity, theoretical_sold_status, closing_quantity, variance_quantity, unit FROM daily_count_lines WHERE daily_count_id = $1', [countId]);
 
  // SAFETY: The row is selected by primary key, branch scope is checked, and the mapped fields match DailyCount's persisted contract.
  const response = { id: countId, branchId: count.rows[0].branch_id, businessDate: count.rows[0].business_date, status: 'SUBMITTED', lines: lines.rows.map((line) => ({ ingredientId: line.ingredient_id, openingQuantity: Number(line.opening_quantity), receivedQuantity: Number(line.received_quantity), theoreticalSoldQuantity: line.theoretical_sold_quantity === null ? undefined : Number(line.theoretical_sold_quantity), theoreticalSoldStatus: line.theoretical_sold_status, closingQuantity: Number(line.closing_quantity), varianceQuantity: Number(line.variance_quantity), unit: line.unit })), submittedAt: new Date().toISOString(), createdAt: count.rows[0].created_at } as DailyCount; await audit(client, actor, requestId, 'DAILY_COUNT_SUBMITTED', 'DAILY_COUNT', countId, count.rows[0].branch_id); await remember(client, actor, idempotencyKey, 'DAILY_COUNT_SUBMIT', response);
 
  return response; }); },
-    async createWastage(actor, input: CreateWastageInput, requestId, idempotencyKey) { write(actor); assertBranchScope(actor, input.branchId); assert(input.quantity > 0 && input.reason.trim().length >= 3, 'VALIDATION_ERROR', 'Wastage quantity and reason are required'); const rid = restaurantId(actor);
+    async createWastage(actor, input: CreateWastageInput, requestId, idempotencyKey) { assertPermission(actor, 'inventory:count', input.branchId); assert(input.quantity > 0 && input.reason.trim().length >= 3, 'VALIDATION_ERROR', 'Wastage quantity and reason are required'); const rid = await branchRestaurant(pool, input.branchId);
 
  return transaction(async (client) => { const old = await replay<WastageRecord>(client, actor, idempotencyKey, 'WASTAGE_CREATE');
 
- if (old) return old; const ingredient = await client.query<{ standard_cost: NumericRow }>('SELECT standard_cost FROM ingredients WHERE id = $1 AND restaurant_id = $2 AND status = \'ACTIVE\'', [input.ingredientId, rid]); assert(ingredient.rowCount, 'NOT_FOUND', 'Ingredient not found', 404); const id = `wastage_${randomUUID().slice(0, 8)}`; const standardPrice = Number(ingredient.rows[0].standard_cost); const value = standardPrice * input.quantity; await client.query('INSERT INTO wastage_records (id, branch_id, ingredient_id, quantity, unit, reason, standard_price, value, note) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)', [id, input.branchId, input.ingredientId, input.quantity, input.unit, input.reason.trim(), standardPrice, value, input.note?.trim() ?? null]); const response: WastageRecord = { id, branchId: input.branchId, ingredientId: input.ingredientId, quantity: input.quantity, unit: input.unit, reason: input.reason.trim(), standardPrice, value, status: 'DRAFT', note: input.note?.trim(), createdAt: new Date().toISOString() }; await audit(client, actor, requestId, 'WASTAGE_CREATED', 'WASTAGE', id, input.branchId); await remember(client, actor, idempotencyKey, 'WASTAGE_CREATE', response);
+ if (old) {
+   assert(old.branchId === input.branchId, 'CONFLICT', 'Idempotency key already used', 409);
+
+   return old;
+ }
+
+ const ingredient = await client.query<{ standard_cost: NumericRow }>('SELECT standard_cost FROM ingredients WHERE id = $1 AND restaurant_id = $2 AND status = \'ACTIVE\'', [input.ingredientId, rid]); assert(ingredient.rowCount, 'NOT_FOUND', 'Ingredient not found', 404); const id = `wastage_${randomUUID().slice(0, 8)}`; const standardPrice = Number(ingredient.rows[0].standard_cost); const value = standardPrice * input.quantity; await client.query('INSERT INTO wastage_records (id, branch_id, ingredient_id, quantity, unit, reason, standard_price, value, note) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)', [id, input.branchId, input.ingredientId, input.quantity, input.unit, input.reason.trim(), standardPrice, value, input.note?.trim() ?? null]); const response: WastageRecord = { id, branchId: input.branchId, ingredientId: input.ingredientId, quantity: input.quantity, unit: input.unit, reason: input.reason.trim(), standardPrice, value, status: 'DRAFT', note: input.note?.trim(), createdAt: new Date().toISOString() }; await audit(client, actor, requestId, 'WASTAGE_CREATED', 'WASTAGE', id, input.branchId); await remember(client, actor, idempotencyKey, 'WASTAGE_CREATE', response);
 
  return response; }); },
-    async submitWastage(actor, wastageId, requestId, idempotencyKey) { write(actor);
+    async submitWastage(actor, wastageId, requestId, idempotencyKey) {
+      return transaction(async (client) => { const row = await client.query<{ id: string; branch_id: string; ingredient_id: string; quantity: NumericRow; unit: string; reason: string; standard_price: NumericRow; value: NumericRow; status: WastageRecord['status']; note?: string; created_at: string }>('SELECT id, branch_id, ingredient_id, quantity, unit, reason, standard_price, value, status, note, created_at FROM wastage_records WHERE id = $1 FOR UPDATE', [wastageId]); assert(row.rowCount, 'NOT_FOUND', 'Wastage record not found', 404);
+        assertPermission(actor, 'inventory:count', row.rows[0].branch_id);
+        const old = await replay<WastageRecord>(client, actor, idempotencyKey, 'WASTAGE_SUBMIT');
 
- return transaction(async (client) => { const old = await replay<WastageRecord>(client, actor, idempotencyKey, 'WASTAGE_SUBMIT');
+        if (old) {
+          assert(old.id === wastageId, 'CONFLICT', 'Idempotency key already used', 409);
 
- if (old) return old; const row = await client.query<{ id: string; branch_id: string; ingredient_id: string; quantity: NumericRow; unit: string; reason: string; standard_price: NumericRow; value: NumericRow; status: WastageRecord['status']; note?: string; created_at: string }>('SELECT id, branch_id, ingredient_id, quantity, unit, reason, standard_price, value, status, note, created_at FROM wastage_records WHERE id = $1 FOR UPDATE', [wastageId]); assert(row.rowCount, 'NOT_FOUND', 'Wastage record not found', 404); assertBranchScope(actor, row.rows[0].branch_id); assert(row.rows[0].status === 'DRAFT' || row.rows[0].status === 'REJECTED', 'CONFLICT', 'Wastage cannot be submitted in this state', 409); await client.query('UPDATE wastage_records SET status = \'SUBMITTED\' WHERE id = $1', [wastageId]);
+          return old;
+        }
+
+ assert(row.rows[0].status === 'DRAFT' || row.rows[0].status === 'REJECTED', 'CONFLICT', 'Wastage cannot be submitted in this state', 409); await client.query('UPDATE wastage_records SET status = \'SUBMITTED\' WHERE id = $1', [wastageId]);
 
  // SAFETY: The row is selected by primary key, branch scope is checked, and the mapped fields match WastageRecord's persisted contract.
  const value = { id: row.rows[0].id, branchId: row.rows[0].branch_id, ingredientId: row.rows[0].ingredient_id, quantity: Number(row.rows[0].quantity), unit: row.rows[0].unit, reason: row.rows[0].reason, standardPrice: Number(row.rows[0].standard_price), value: Number(row.rows[0].value), status: 'SUBMITTED', note: row.rows[0].note ?? undefined, createdAt: row.rows[0].created_at } as WastageRecord; await audit(client, actor, requestId, 'WASTAGE_SUBMITTED', 'WASTAGE', wastageId, row.rows[0].branch_id); await remember(client, actor, idempotencyKey, 'WASTAGE_SUBMIT', value);

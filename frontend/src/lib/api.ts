@@ -50,7 +50,9 @@ export type RestaurantTable = {
 
 export type SetupOverview = { restaurant: Restaurant; branches: Branch[] };
 
-export type SessionUser = { id: string; email: string; displayName: string; roles: string[]; permissions: string[]; branchIds: string[]; restaurantIds: string[] };
+export type BranchAccess = { roles: string[]; permissions: string[] };
+
+export type SessionUser = BranchAccess & { id: string; email: string; displayName: string; branchIds: string[]; restaurantIds: string[]; branchAccess?: Record<string, BranchAccess> };
 
 export type LoginData = { token: string; user: SessionUser };
 
