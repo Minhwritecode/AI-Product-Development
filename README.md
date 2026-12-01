@@ -235,7 +235,7 @@ Dùng bản prerelease trên staging. Trước khi chuyển traffic, sao lưu Po
 | Mức | Hạng mục | Tiêu chí chốt |
 | --- | --- | --- |
 | P0 | Bàn giao cấu hình quyền chi nhánh và kho | Kiểm chứng quyền trên tài khoản pilot và gán chủ sở hữu cho kho cũ chưa rõ nhà hàng. Vai trò theo chi nhánh và kiểm thử phân tách quyền mua, thu ngân, trạm, nhận hàng đã có. |
-| P0 | Chuẩn hóa đơn vị cho nhập, chuyển, kiểm kê và hao hụt | Các chứng từ khác đơn vị quy đổi về cùng đơn vị tồn, có ledger khớp số dư và kiểm tra retry/concurrency trên PostgreSQL. |
+| P0 | Đối soát dữ liệu tồn lịch sử | Nhập, chuyển, kiểm kê và hao hụt mới đã quy đổi đơn vị tồn. Dòng tồn cũ lẫn đơn vị được đánh dấu và khóa ghi cho đến khi đối soát bằng chứng từ và kiểm kê thực tế. |
 | P0 | Nghiệm thu thu tiền mặt và phục hồi staging | Đóng được ca theo timezone và vai trò đúng. Kiểm chứng snapshot, một luồng rollback đã diễn tập và cảnh báo có người tiếp nhận. |
 | P1 | Giảm dữ liệu nạp đầu phiên và thêm test UI | Đo thời gian đăng nhập, chỉ tải sơ đồ khi cần, chia bundle theo luồng, kiểm tra tự động login/logout, keyboard, mất mạng, QR trên 320px và staff tablet/desktop. |
 | P1 | Hoàn thiện FOH và quản trị tài khoản | Đổi lịch, gộp bàn, quản lý vòng đời QR, quản trị membership và thu hồi quyền có audit. |

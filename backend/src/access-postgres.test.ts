@@ -97,18 +97,71 @@ if (databaseUrl) {
         headers: { ...buyerAuth, 'idempotency-key': randomUUID() }
       })).statusCode).toBe(200);
 
-      const attemptReceipt = (auth: { authorization: string }) => app.inject({
-        method: 'POST', url: '/api/v1/goods-receipts/confirm', headers: { ...auth, 'idempotency-key': randomUUID() },
-        payload: { purchaseOrderId: id, branchId: cashier, lines: [{ ingredientId: 'ingredient_chicken', acceptedQuantity: 1, damagedQuantity: 0, rejectedQuantity: 0, unit: 'kg' }] }
+      const receiptPayload = { purchaseOrderId: id, branchId: cashier,
+        lines: [{ ingredientId: 'ingredient_chicken', acceptedQuantity: 750, damagedQuantity: 250, rejectedQuantity: 0, unit: 'g' }] };
+
+      const receiptKey = randomUUID();
+
+      const attemptReceipt = (auth: { authorization: string }, key: string, payload = receiptPayload) => app.inject({
+        method: 'POST', url: '/api/v1/goods-receipts/confirm', headers: { ...auth, 'idempotency-key': key }, payload
       });
 
-      expect((await attemptReceipt(buyerAuth)).statusCode).toBe(403);
-      expect((await attemptReceipt(warehouseAuth)).statusCode).toBe(201);
+      expect((await attemptReceipt(buyerAuth, randomUUID())).statusCode).toBe(403);
+      const received = await Promise.all([attemptReceipt(warehouseAuth, receiptKey), attemptReceipt(warehouseAuth, receiptKey)]);
+      expect(received.map((result) => result.statusCode)).toEqual([201, 201]);
+      expect(received[0].json().data.id).toBe(received[1].json().data.id);
+      expect((await attemptReceipt(warehouseAuth, receiptKey, { ...receiptPayload,
+        lines: [{ ...receiptPayload.lines[0], acceptedQuantity: 1000 }]
+      })).statusCode).toBe(409);
 
       const stock = await app.inject({ url: `/api/v1/boh/workspace?branchId=${cashier}`, headers: warehouseAuth });
       expect(stock.statusCode).toBe(200);
-      expect(stock.json().data.stockBalances).toEqual(expect.arrayContaining([expect.objectContaining({ locationId: 'location_warehouse' })]));
+      expect(stock.json().data.purchaseOrders).toEqual([expect.objectContaining({
+        status: 'PARTIALLY_RECEIVED', lines: [expect.objectContaining({ receivedQuantity: 1, unit: 'kg' })]
+      })]);
+      expect(stock.json().data.stockBalances).toEqual(expect.arrayContaining([
+        expect.objectContaining({ locationId: 'location_warehouse', quantity: 42750, unit: 'g' })
+      ]));
       expect(stock.json().data.stockBalances).not.toEqual(expect.arrayContaining([expect.objectContaining({ locationId: outside })]));
+      expect(stock.json().data.ledger).toContainEqual(expect.objectContaining({ sourceId: received[0].json().data.id, quantityDelta: 750, unit: 'g' }));
+
+      function command(path: string, payload?: Record<string, string | number | Array<Record<string, string | number>>>) {
+        return app.inject({ method: 'POST', url: '/api/v1/' + path, headers: { ...owner, 'idempotency-key': randomUUID() }, payload });
+      }
+
+      const transferInput = { fromLocationId: 'location_warehouse', toLocationId: 'location_branch_central',
+        reason: 'Chuyển nguyên liệu cho ca', lines: [{ ingredientId: 'ingredient_chicken', requestedQuantity: 30, unit: 'kg' }] };
+
+      const transferRequests = await Promise.all([command('stock-requests', transferInput), command('stock-requests', transferInput)]);
+      expect(transferRequests.map((result) => result.statusCode)).toEqual([201, 201]);
+      const transfers = transferRequests.map((result) => String(result.json().data.id));
+      const approvals = await Promise.all(transfers.map((id) => command('stock-requests/' + id + '/approve', {})));
+      expect(approvals.map((result) => result.statusCode)).toEqual([200, 200]);
+      const deliveries = await Promise.all(transfers.map((id) => command('stock-requests/' + id + '/ship', {})));
+      expect(deliveries.map((result) => result.statusCode).sort()).toEqual([200, 409]);
+      const shipped = transfers[deliveries.findIndex((result) => result.statusCode === 200)];
+      expect((await command('stock-requests/' + shipped + '/accept', {})).statusCode).toBe(200);
+
+      const balances = await pool.query(`SELECT location_id, quantity::float8, unit FROM stock_balances
+        WHERE ingredient_id = 'ingredient_chicken' ORDER BY location_id`);
+
+      expect(balances.rows).toEqual([
+        { location_id: 'location_branch_central', quantity: 38000, unit: 'g' },
+        { location_id: 'location_warehouse', quantity: 12750, unit: 'g' }
+      ]);
+
+      const dailyCount = await command('daily-counts', { branchId: cashier, businessDate: '2026-12-01',
+        lines: [{ ingredientId: 'ingredient_chicken', openingQuantity: 1, receivedQuantity: 0.25, closingQuantity: 1, unit: 'kg' }] });
+
+      expect(dailyCount.statusCode).toBe(201);
+      expect(dailyCount.json().data.lines[0]).toMatchObject({ openingQuantity: 1000, closingQuantity: 1000,
+        receivedQuantity: 250, theoreticalSoldStatus: 'INCOMPLETE_THEORY', unit: 'g' });
+
+      const loss = { branchId: cashier, ingredientId: 'ingredient_chicken', quantity: 0.5, unit: 'kg', reason: 'Hỏng sơ chế' };
+      expect((await command('wastage', { ...loss, unit: 'ml' })).statusCode).toBe(422);
+      const wastage = await command('wastage', loss);
+      expect(wastage.statusCode).toBe(201);
+      expect(wastage.json().data).toMatchObject({ quantity: 500, unit: 'g', standardPrice: 125000, value: 62500 });
 
       await setRoles(cashier, member, []);
       expect((await app.inject({ url: `/api/v1/branches/${cashier}/billing`, headers: memberAuth })).statusCode).toBe(403);

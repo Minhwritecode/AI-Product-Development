@@ -106,3 +106,18 @@ khi xử lý lệnh hoặc trả kết quả retry. Mua hàng tạo và gửi PO
 receipt, duyệt và xuất transfer. Quản lý chi nhánh gửi và nhận transfer, ghi
 kiểm kê và hao hụt. Kho cũ có nhiều nhà hàng cùng sử dụng cần được đối soát và
 gán lại chủ sở hữu trước khi xuất hoặc nhập hàng.
+
+## Đơn vị tồn kho và nhận hàng
+
+PO giữ số lượng theo đơn vị đặt với nhà cung cấp. Kho có thể xác nhận bằng
+đơn vị mua, đơn vị tồn hoặc một đơn vị cùng chiều đo trong danh mục. API quy
+đổi phần đạt, hỏng và từ chối trước khi so với số lượng còn lại trên PO. Chỉ
+phần đạt tạo biến động tồn. Phiếu đã xuất chờ chi nhánh xác nhận nhận hàng.
+Mỗi lần xuất hoặc nhận ghi số dư và biến động bằng đơn vị tồn trong cùng
+transaction. Kiểm kê và hao hụt lưu số lượng theo đơn vị tồn. Giá chuẩn của
+nguyên liệu là giá trên đơn vị mua và được chụp lại khi ghi hao hụt.
+
+Migration giữ nguyên chứng từ và ledger đã ghi. Số dư cũ đủ căn cứ được quy
+đổi. Nếu đơn vị số dư không khớp với lịch sử biến động, số dư được đánh dấu
+`reconciliationRequired` và lệnh nhập, xuất hoặc nhận tại dòng đó trả 409.
+Đối soát bằng kiểm kê và chứng từ trước khi khôi phục quyền ghi.

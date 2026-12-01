@@ -345,7 +345,9 @@ export function createMemoryOperationsRepository(): OperationsRepository {
     async getBohWorkspace(actor, branchId): Promise<BohWorkspace> {
       branchCheck(actor, branchId);
 
-      return { purchaseOrders: [...purchaseOrders.values()].filter((po) => po.branchId === branchId), receipts: [...receipts.values()].filter((receipt) => receipt.branchId === branchId), stockBalances: [...balances.values()], stockRequests: [...stockRequests.values()], dailyCounts: [...dailyCounts.values()].filter((count) => count.branchId === branchId), wastage: [...wastage.values()].filter((item) => item.branchId === branchId), ledger: [...ledger] };
+      return { stockLocations: [...new Map([...balances.values()].flatMap((balance) => !balance.branchId || balance.branchId === branchId
+        ? [[balance.locationId, { id: balance.locationId, label: balance.locationLabel, kind: balance.locationKind }]] : [])).values()],
+        purchaseOrders: [...purchaseOrders.values()].filter((po) => po.branchId === branchId), receipts: [...receipts.values()].filter((receipt) => receipt.branchId === branchId), stockBalances: [...balances.values()], stockRequests: [...stockRequests.values()], dailyCounts: [...dailyCounts.values()].filter((count) => count.branchId === branchId), wastage: [...wastage.values()].filter((item) => item.branchId === branchId), ledger: [...ledger] };
     },
     async getDashboardReport(actor, filters: DashboardFilters): Promise<DashboardReport> {
       assertPermission(actor, 'dashboard:read');

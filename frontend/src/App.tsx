@@ -369,7 +369,7 @@ function App() {
         {activeView === 'dashboard' && <BohDashboardPanel api={api} token={token} branchIds={[branch.id]} branches={overview.branches.filter((item) => hasPermission(user.branchAccess?.[item.id] ?? user, 'dashboard:read'))} onError={setError} />}
         {activeView === 'people' && <StaffOperationsPanel token={token} branchId={branch.id} onNotice={setNotice} onError={setError} />}
         {activeView === 'master' && <MasterDataPanel token={token} branchId={branch.id} onNotice={setNotice} onError={setError} />}
-        {activeView === 'boh' && <BohInventoryPanel api={api} token={token} branchId={branch.id} permissions={access.permissions} onNotice={setNotice} onError={setError} />}
+        {activeView === 'boh' && <BohInventoryPanel api={api} token={token} branchId={branch.id} timezone={branch.timezone} permissions={access.permissions} onNotice={setNotice} onError={setError} />}
         {activeView === 'setup' && <section className="operations-view" aria-labelledby="setup-title">
           <header className="workspace-heading"><div><h1 id="setup-title">Cấu hình chi nhánh</h1>
             <p>{branch.timezone} · {branch.currency}</p></div>
