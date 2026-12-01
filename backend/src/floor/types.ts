@@ -14,6 +14,7 @@ export type FloorRepository = {
   seat(actor: Actor, input: { branchId: string; tableId: string; partySize: number; sourceType: ServiceSession['sourceType']; sourceId?: string }, key: string, requestId: string): Promise<ServiceSession>;
   vacate(actor: Actor, sessionId: string, key: string, requestId: string): Promise<CleaningTask>;
   transfer(actor: Actor, sessionId: string, tableId: string, key: string, requestId: string): Promise<ServiceSession>;
+  merge?(actor: Actor, sessionId: string, targetSessionId: string, reason: string, key: string, requestId: string): Promise<ServiceSession>;
   claimCleaning(actor: Actor, taskId: string, key: string, requestId: string): Promise<CleaningTask>;
   completeCleaning(actor: Actor, taskId: string, key: string, requestId: string): Promise<CleaningTask>;
 };

@@ -107,6 +107,12 @@ các link của phiên bản cũ và ghi audit. Lệnh rotate trả link mới c
 Mã hết hạn, sai phiên hoặc đã thu hồi trả lỗi chung khi khách mở menu, xem trạng
 thái hoặc gửi yêu cầu. Đổi lịch, đổi QR và thu hồi QR yêu cầu `Idempotency-Key`.
 
+`POST /api/v1/service-sessions/:sessionId/merge` nhận `targetSessionId`, `reason`
+và `Idempotency-Key`. Hai phiên phải đang phục vụ tại cùng chi nhánh, bàn đích đủ
+chỗ, yêu cầu và món ở bàn nguồn đã xử lý xong, các hóa đơn đang thanh toán đã
+được giải quyết. Phiên nguồn đóng và giữ liên kết đến phiên đích, order, bill
+và dữ liệu đặt bàn ban đầu. Bàn nguồn chuyển sang hàng chờ vệ sinh.
+
 ## Quyền vận hành theo chi nhánh
 
 `GET /api/v1/branches/:branchId/memberships` liệt kê thành viên và vai trò hiện

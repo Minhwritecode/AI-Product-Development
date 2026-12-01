@@ -23,6 +23,9 @@ export function FloorPanel({ api, token, branchId, canManageQr }: Props) {
   const [qrCommand, setQrCommand] = useState<{ tableId: string; action: 'rotate' | 'revoke' } | null>(null);
   const [qrNotice, setQrNotice] = useState('');
   const qrKey = useRef<{ fingerprint: string; key: string } | null>(null);
+  const [mergeSource, setMergeSource] = useState('');
+  const [mergeNotice, setMergeNotice] = useState('');
+  const mergeKey = useRef<{ fingerprint: string; key: string } | null>(null);
   const [holdMinutes, setHoldMinutes] = useState(10);
   const [transferTargets, setTransferTargets] = useState<Record<string, string>>({});
 
@@ -130,16 +133,51 @@ export function FloorPanel({ api, token, branchId, canManageQr }: Props) {
     });
   }
 
+  async function mergeTables(event: FormEvent<HTMLFormElement>, table: FloorTable, sourceId: string) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const input = { targetSessionId: String(fields.get('target')), reason: String(fields.get('reason')).trim() };
+
+    if (!input.targetSessionId || input.reason.length < 3) {
+      setError('Chọn bàn đích và nhập lý do gộp bàn.');
+
+      return;
+    }
+
+    const fingerprint = JSON.stringify([sourceId, input]);
+
+    if (mergeKey.current?.fingerprint !== fingerprint) mergeKey.current = { fingerprint, key: crypto.randomUUID() };
+
+    const key = mergeKey.current.key;
+    setMergeNotice('');
+    await run(table.id, async () => {
+      const merged = await api.mergeSession(token, sourceId, input, key);
+      const label = board?.tables.find(({ id }) => id === merged.tableId)?.label ?? merged.tableId;
+      setMergeSource('');
+      mergeKey.current = null;
+      setMergeNotice(`Đã gộp bàn ${table.label} vào bàn ${label}. Bàn ${table.label} đang chờ vệ sinh.`);
+    });
+  }
+
   return <section className="floor-panel panel" aria-labelledby="floor-title">
     <div className="section-heading"><div><h1 id="floor-title">Bàn &amp; vệ sinh</h1></div><button className="button button-secondary" onClick={() => void refresh()}>Cập nhật</button></div>
     <p className="section-lede" aria-live="polite">{stale ? 'Dữ liệu có thể đã cũ. Vui lòng thử lại.' : board ? `Cập nhật lúc ${new Date(board.asOf).toLocaleTimeString('vi-VN')}` : 'Đang tải trạng thái bàn…'}</p>
     {checkout && <p role="status">{checkout}</p>}
     {qrNotice && <p role="status">{qrNotice}</p>}
+    {mergeNotice && <p role="status">{mergeNotice}</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="floor-inputs"><label className="floor-party">Số khách bàn mới<input type="number" min="1" max="30" value={partySize} onChange={(event) => setPartySize(Number(event.target.value))} /></label><label className="floor-party">Giữ bàn (phút)<input type="number" min="1" max="30" value={holdMinutes} onChange={(event) => setHoldMinutes(Number(event.target.value))} /></label></div>
     <div className="floor-grid">{board?.tables.map((table) => {
       const session = board.sessions.find((item) => item.tableId === table.id);
       const cleaning = board.cleaningTasks.find((item) => item.tableId === table.id);
+
+      const mergeTargets = session ? board.sessions.flatMap((candidate) => {
+        const destination = board.tables.find((item) => item.id === candidate.tableId);
+
+        return candidate.id !== session.id && destination && destination.capacity >= session.partySize + candidate.partySize
+          ? [{ id: candidate.id, label: destination.label, seats: destination.capacity - candidate.partySize }]
+          : [];
+      }) : [];
 
       return <article className="floor-table" key={table.id}>
         <div><strong>{table.label}</strong><span>{statusLabel[table.status]}</span></div>
@@ -171,6 +209,18 @@ export function FloorPanel({ api, token, branchId, canManageQr }: Props) {
         })}>Yêu cầu tính tiền</button>}
         {session && <button disabled={busyId === table.id} onClick={() => void run(table.id, async () => { await api.vacateSession(token, session.id); })}>Khách rời bàn</button>}
         {session && <label className="floor-party">Chuyển sang bàn<select value={transferTargets[session.id] ?? ''} onChange={(event) => setTransferTargets((current) => ({ ...current, [session.id]: event.target.value }))}><option value="">Chọn bàn trống</option>{board.tables.filter((candidate) => candidate.status === 'READY' && candidate.capacity >= session.partySize).map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.label} · {candidate.capacity} chỗ</option>)}</select><button disabled={!transferTargets[session.id] || busyId === table.id} onClick={() => void run(table.id, async () => { await api.transferSession(token, session.id, transferTargets[session.id]); })}>Chuyển bàn</button></label>}
+        {session && Boolean(mergeTargets.length) && mergeSource !== session.id &&
+          <button disabled={Boolean(busyId)} onClick={() => setMergeSource(session.id)}>Gộp vào bàn đang phục vụ</button>}
+        {session && mergeSource === session.id && <form className="inline-confirm" onSubmit={(event) => void mergeTables(event, table, session.id)}>
+          <p>Xử lý món, yêu cầu và hóa đơn còn mở ở bàn {table.label} trước khi gộp.</p>
+          <label>Bàn đích<select name="target" required disabled={Boolean(busyId)}>
+            <option value="">Chọn bàn đích</option>
+            {mergeTargets.map((target) => <option key={target.id} value={target.id}>{target.label} · còn {target.seats} chỗ</option>)}
+          </select></label>
+          <label>Lý do gộp bàn<input name="reason" required minLength={3} maxLength={200} disabled={Boolean(busyId)} /></label>
+          <div className="button-row"><button className="button button-primary" disabled={Boolean(busyId)}>Xác nhận gộp bàn</button>
+            <button type="button" disabled={Boolean(busyId)} onClick={() => setMergeSource('')}>Đóng</button></div>
+        </form>}
         {session && <label className="floor-party">Thêm món<select value="" disabled={Boolean(busyId)}
           onChange={(event) => { if (event.target.value) void addRound(session.id, event.target.value); }}>
           <option value="">Chọn món</option>
