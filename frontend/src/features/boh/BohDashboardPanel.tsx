@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { Branch, DashboardReport } from '../../lib/api';
+import type { WorkspaceBranch, DashboardReport } from '../../lib/api';
 
-type Props = { token: string; branchIds: string[]; branches: Branch[]; api: { dashboardSummary: (token: string, branchIds: string[]) => Promise<DashboardReport> }; onError: (message: string) => void };
+type Props = { token: string; branchIds: string[]; branches: WorkspaceBranch[]; api: { dashboardSummary: (token: string, branchIds: string[]) => Promise<DashboardReport> }; onError: (message: string) => void };
 
 type Drilldown = { title: string; detail: string; source: string };
 
@@ -23,13 +23,13 @@ function DashboardMetricCard({ label, value, detail, tone = '' }: { label: strin
   return <article className={`ops-stat ${tone}`}><span>{label}</span><strong>{value}</strong><small>{detail}</small></article>;
 }
 
-function BranchFilter({ branches, selectedIds, onChange }: { branches: Branch[]; selectedIds: string[]; onChange: (ids: string[]) => void }) {
+function BranchFilter({ branches, selectedIds, onChange }: { branches: WorkspaceBranch[]; selectedIds: string[]; onChange: (ids: string[]) => void }) {
   function toggle(branchId: string) {
     const next = selectedIds.includes(branchId) ? selectedIds.filter((id) => id !== branchId) : [...selectedIds, branchId];
     onChange(next.length ? next : [branchId]);
   }
 
-  return <fieldset className="dashboard-filter"><legend>Branch scope</legend><div className="branch-filter-list">{branches.map((branch) => <label key={branch.id}><input type="checkbox" checked={selectedIds.includes(branch.id)} onChange={() => toggle(branch.id)} />{branch.name}</label>)}</div></fieldset>;
+  return <fieldset className="dashboard-filter"><legend>Phạm vi chi nhánh</legend><div className="branch-filter-list">{branches.map((branch) => <label key={branch.id}><input type="checkbox" checked={selectedIds.includes(branch.id)} onChange={() => toggle(branch.id)} />{branch.name}</label>)}</div></fieldset>;
 }
 
 function DrilldownCard({ drilldown, onClose }: { drilldown: Drilldown; onClose: () => void }) {

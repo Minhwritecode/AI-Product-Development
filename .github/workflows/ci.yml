@@ -75,7 +75,7 @@ jobs:
           diff "$RUNNER_TEMP/luminex_station_ci.counts" "$RUNNER_TEMP/luminex_restore_ci.counts"
 
   containers:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -85,7 +85,9 @@ jobs:
         run: |
           docker build --pull -f backend/Dockerfile -t luminex-backend:local .
           docker build --pull -f frontend/Dockerfile -t luminex-frontend:local .
-      - name: Verify the images with disposable PostgreSQL
+      - name: Verify Compose and Chrome on disposable data
+        env:
+          LUMINEX_BROWSER_SMOKE: "true"
         run: bash scripts/smoke-compose.sh
 
   publish:

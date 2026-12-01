@@ -39,6 +39,12 @@ describe('health endpoints', () => {
     expect(setup.statusCode).toBe(200);
     expect(setup.json().data.branches[0].areas[0].tables).toHaveLength(3);
 
+    const context = await app.inject({ method: 'GET', url: '/api/v1/workspace/context', headers: { authorization: `Bearer ${token}` } });
+    expect(context.statusCode).toBe(200);
+    expect(context.json().data.user.id).toBe('usr_owner');
+    expect(context.json().data.branches[0]).toMatchObject({ id: 'branch_central' });
+    expect(context.json().data.branches[0]).not.toHaveProperty('areas');
+
     const logout = await app.inject({ method: 'POST', url: '/api/v1/auth/logout', headers: { authorization: `Bearer ${token}` } });
     expect(logout.statusCode).toBe(200);
     const afterLogout = await app.inject({ method: 'GET', url: '/api/v1/setup/overview', headers: { authorization: `Bearer ${token}` } });

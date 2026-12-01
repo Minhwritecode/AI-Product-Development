@@ -62,6 +62,7 @@ export type PlatformRepository = {
   findActor(userId: string): Promise<Actor | null>;
   isSessionRevoked(sessionId: string): Promise<boolean>;
   revokeSession(sessionId: string, actor: Actor, requestId: string): Promise<void>;
+  listWorkspaceBranches(actor: Actor): Promise<Branch[]>;
   getSetupOverview(actor: Actor): Promise<SetupOverview>;
   setBranchRoles?(actor: Actor, branchId: string, userId: string, roles: RoleCode[], requestId: string): Promise<BranchAccess>;
   getBranchSetup(actor: Actor, branchId: string): Promise<SetupOverview['branches'][number]>;

@@ -78,6 +78,10 @@ console.log('Smoke passed: frontend, proxy, PostgreSQL readiness, login, branch 
 JS
 
 
+if [[ "${LUMINEX_BROWSER_SMOKE:-false}" == true ]]; then
+  node scripts/workspace-browser-smoke.mjs
+fi
+
 node scripts/cash-pilot-smoke.mjs
 
 "${compose[@]}" exec -T postgres pg_dump -U postgres -Fc --no-owner --no-acl luminex_smoke > "$evidence/cash.dump"

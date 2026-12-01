@@ -48,6 +48,8 @@ export type RestaurantTable = {
   status: 'READY' | 'BLOCKED' | 'MAINTENANCE' | 'INACTIVE';
 };
 
+export type WorkspaceBranch = Omit<Branch, 'areas'>;
+
 export type SetupOverview = { restaurant: Restaurant; branches: Branch[] };
 
 export type BranchAccess = { roles: string[]; permissions: string[] };
@@ -225,6 +227,8 @@ export function createApiClient(baseUrl: string, onUnauthorized?: (token: string
     login: (email: string, password: string) => request<LoginData>('/v1/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
     logout: (token: string) => request<{ revoked: boolean }>('/v1/auth/logout', { method: 'POST' }, token),
     me: async (token: string) => (await request<{ user: SessionUser }>('/v1/auth/me', {}, token)).user,
+    workspaceContext: (token: string) => request<{ user: SessionUser; branches: WorkspaceBranch[] }>('/v1/workspace/context', {}, token),
+    branchSetup: (token: string, branchId: string) => request<Branch>(`/v1/branches/${encodeURIComponent(branchId)}/setup`, {}, token),
     overview: (token: string) => request<SetupOverview>('/v1/setup/overview', {}, token),
     floorBoard: (token: string, branchId: string) => request<FloorBoard>(`/v1/branches/${encodeURIComponent(branchId)}/floor`, {}, token),
     holdTable: (token: string, input: { branchId: string; tableId: string; partySize: number; minutes: number }) => request<{ id: string; tableId: string; expiresAt: string }>('/v1/table-holds', { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify(input) }, token),

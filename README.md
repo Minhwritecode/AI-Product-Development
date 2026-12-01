@@ -189,7 +189,7 @@ curl -fsS 'http://localhost:3000/api/v1/guest/front-door/status?branchId=branch_
 | Thu ngân | Không gian hóa đơn, thu tiền và đối soát. Một số lệnh như sửa chính sách, hủy hoặc hoàn cần vai trò quản lý ở backend. |
 | Chủ nhà hàng / Quản trị / Quản lý | Báo cáo và tác vụ quản lý trong phạm vi được cấp. Màn cấu hình bàn, ca, kho và hàng chờ dựa vào quyền cụ thể. |
 
-Đăng nhập nhận JWT có hạn tối đa 12 giờ. Khi khôi phục phiên, client gọi `/auth/me` để đọc quyền hiện tại. API từ chối token đã thu hồi hoặc hết hạn. Nếu mất mạng lúc đăng xuất, UI khóa màn hình và giữ bước thử lại việc thu hồi. Hồ sơ nhân viên và tài khoản đăng nhập là hai thực thể riêng.
+Đăng nhập nhận JWT có hạn tối đa 12 giờ. Khi khôi phục phiên, client gọi `/workspace/context` để đọc quyền và danh sách chi nhánh. Màn cấu hình tải khu vực và bàn theo chi nhánh khi người dùng mở màn hình. API từ chối token đã thu hồi hoặc hết hạn. Nếu mất mạng lúc đăng xuất, UI khóa màn hình và giữ bước thử lại việc thu hồi. Hồ sơ nhân viên và tài khoản đăng nhập là hai thực thể riêng.
 
 **Phạm vi chi nhánh.** Owner hoặc Admin có thể gán vai trò riêng cho thành viên đã có chi nhánh qua API. Người dùng cũ giữ quyền kế thừa đến khi được gán quyền cụ thể. Mua hàng tạo và gửi PO, kho nhận hàng và xuất transfer, quản lý chi nhánh yêu cầu và nhận transfer. Kiểm tra quyền trên môi trường pilot trước khi giao ca. [Ma trận vai trò](docs/06-foh-boh-pain-points.md#6-ma-trận-vai-trò-và-tính-năng)
 
@@ -237,7 +237,7 @@ Dùng bản prerelease trên staging. Trước khi chuyển traffic, sao lưu Po
 | P0 | Bàn giao cấu hình quyền chi nhánh và kho | Kiểm chứng quyền trên tài khoản pilot và gán chủ sở hữu cho kho cũ chưa rõ nhà hàng. Vai trò theo chi nhánh và kiểm thử phân tách quyền mua, thu ngân, trạm, nhận hàng đã có. |
 | P0 | Đối soát dữ liệu tồn lịch sử | Nhập, chuyển, kiểm kê và hao hụt mới đã quy đổi đơn vị tồn. Dòng tồn cũ lẫn đơn vị được đánh dấu và khóa ghi cho đến khi đối soát bằng chứng từ và kiểm kê thực tế. |
 | P0 | Nghiệm thu thu tiền mặt và phục hồi staging | Đóng được ca theo timezone và vai trò đúng. Kiểm chứng snapshot, một luồng rollback đã diễn tập và cảnh báo có người tiếp nhận. |
-| P1 | Giảm dữ liệu nạp đầu phiên và thêm test UI | Đo thời gian đăng nhập, chỉ tải sơ đồ khi cần, chia bundle theo luồng, kiểm tra tự động login/logout, keyboard, mất mạng, QR trên 320px và staff tablet/desktop. |
+| P1 | Giảm dữ liệu nạp đầu phiên và thêm test UI | Phiên nạp quyền và danh sách chi nhánh qua một request. Màn hình tải riêng theo luồng. Chrome smoke kiểm tra bàn phím, mất mạng khi đăng xuất, QR 320px và workspace tablet/desktop. |
 | P1 | Hoàn thiện FOH và quản trị tài khoản | Đổi lịch, gộp bàn, quản lý vòng đời QR, quản trị membership và thu hồi quyền có audit. |
 | P1 | Bàn giao kho và mobile | Điều chỉnh, đảo bút toán, khóa kỳ, tài liệu và test nghiệm thu trên thiết bị. Gateway/POS/push thật nằm trong đợt nghiệm thu tích hợp. |
 

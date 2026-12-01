@@ -160,6 +160,17 @@ export function createPostgresRepository(pool: pg.Pool): PlatformRepository {
         if (revoked.rowCount) await audit(client, actor, requestId, 'SESSION_REVOKED', 'SESSION', sessionId);
       });
     },
+    async listWorkspaceBranches(actor) {
+      if (!actor.restaurantIds.length) return [];
+
+      const result = await pool.query<Parameters<typeof mapBranch>[0]>(
+        `SELECT id, restaurant_id, name, code, timezone, currency, locale, service_hours, status
+         FROM branches WHERE restaurant_id = $1 AND ('*' = ANY($2::text[]) OR id = ANY($2::text[]))
+         ORDER BY name, id`, [actor.restaurantIds[0], actor.branchIds]
+      );
+
+      return result.rows.map(mapBranch);
+    },
     async getSetupOverview(actor) {
       const restaurantResult = await pool.query<{ id: string; name: string; default_currency: string; default_locale: string; status: Restaurant['status'] }>('SELECT id, name, default_currency, default_locale, status FROM restaurants WHERE id = $1', [actor.restaurantIds[0]]);
       assert(restaurantResult.rowCount, 'NOT_FOUND', 'Restaurant not found', 404);

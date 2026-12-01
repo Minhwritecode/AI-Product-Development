@@ -94,6 +94,13 @@ export function registerPlatformRoutes(app: FastifyInstance, repository: Platfor
     return reply.header('Cache-Control', 'no-store').send(envelope({ user: actor(request), sessionId: request.sessionId }, request.id));
   });
 
+  app.get('/api/v1/workspace/context', { preHandler: authenticate }, async (request, reply) => {
+    const user = actor(request);
+    const branches = await repository.listWorkspaceBranches(user);
+
+    return reply.header('Cache-Control', 'no-store').send(envelope({ user, branches }, request.id));
+  });
+
   app.get('/api/v1/setup/overview', { preHandler: authenticate }, async (request) => {
     return envelope(await repository.getSetupOverview(actor(request)), request.id);
   });
