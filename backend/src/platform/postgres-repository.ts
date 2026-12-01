@@ -2,12 +2,14 @@ import type pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { verifyPassword } from '../security/password.js';
 import { AppError, assert, assertBranchScope, assertPermission, branchAccess } from './errors.js';
+import { commandFingerprint, replayIdentity } from './replay-identity.js';
 import type {
   Actor,
   Area,
   AuditLogRecord,
   Branch,
   BranchAccess,
+  BranchMember,
   CreateAreaInput,
   CreateBranchInput,
   CreateRestaurantInput,
@@ -50,7 +52,7 @@ export function createPostgresRepository(pool: pg.Pool): PlatformRepository {
     const [roles, permissions, memberships, restaurantMemberships, branchGrants] = await Promise.all([
       pool.query<{ code: Actor['roles'][number] }>('SELECT role_code AS code FROM user_roles WHERE user_id = $1', [userId]),
       pool.query<{ code: string }>('SELECT DISTINCT rp.permission_code AS code FROM user_roles ur JOIN role_permissions rp ON rp.role_code = ur.role_code WHERE ur.user_id = $1', [userId]),
-      pool.query<{ branch_id: string; restaurant_id: string }>('SELECT bm.branch_id, b.restaurant_id FROM branch_memberships bm JOIN branches b ON b.id = bm.branch_id WHERE bm.user_id = $1', [userId]),
+      pool.query<{ branch_id: string; restaurant_id: string }>('SELECT bm.branch_id, b.restaurant_id FROM branch_memberships bm JOIN branches b ON b.id = bm.branch_id WHERE bm.user_id = $1 AND bm.revoked_at IS NULL', [userId]),
       pool.query<{ restaurant_id: string }>('SELECT restaurant_id FROM restaurant_memberships WHERE user_id = $1 ORDER BY restaurant_id', [userId]),
       pool.query<{ branch_id: string } & BranchAccess>(
         `SELECT membership.branch_id,
@@ -59,7 +61,7 @@ export function createPostgresRepository(pool: pg.Pool): PlatformRepository {
          FROM branch_memberships membership
          LEFT JOIN branch_access_roles access_role USING (user_id, branch_id)
          LEFT JOIN role_permissions permission USING (role_code)
-         WHERE membership.user_id = $1 GROUP BY membership.branch_id`, [userId]
+         WHERE membership.user_id = $1 AND membership.revoked_at IS NULL GROUP BY membership.branch_id`, [userId]
       )
     ]);
 
@@ -77,6 +79,40 @@ export function createPostgresRepository(pool: pg.Pool): PlatformRepository {
 
   async function audit(executor: SqlExecutor, actor: Actor, requestId: string, action: string, entityType: string, entityId: string, branchId?: string): Promise<void> {
     await executor.query('INSERT INTO audit_logs (branch_id, actor_id, action, entity_type, entity_id, request_id) VALUES ($1, $2, $3, $4, $5, $6)', [branchId ?? null, actor.id, action, entityType, entityId, requestId]);
+  }
+
+  function assertMembershipAdmin(actor: Actor, branchId: string) {
+    const roles = branchAccess(actor, branchId).roles;
+    assert(roles.includes('OWNER') || roles.includes('ADMIN'), 'FORBIDDEN', 'Cần quyền quản trị chi nhánh', 403);
+  }
+
+  async function lockMembershipAdministration(client: pg.PoolClient, actor: Actor, branchId: string) {
+    const branch = await client.query<{ restaurant_id: string }>('SELECT restaurant_id FROM branches WHERE id=$1 FOR UPDATE', [branchId]);
+
+    const access = await client.query<{ role_code: Actor['roles'][number] }>(
+      `SELECT r.role_code FROM branch_access_roles r JOIN users u ON u.id=r.user_id
+       WHERE r.branch_id=$1 AND r.user_id=$2 AND r.role_code IN ('OWNER','ADMIN') AND u.status='ACTIVE'`, [branchId, actor.id]
+    );
+
+    assert(branch.rows[0] && access.rowCount, 'FORBIDDEN', 'Cần quyền quản trị chi nhánh', 403);
+
+    return { restaurantId: branch.rows[0].restaurant_id, owner: access.rows.some(({ role_code }) => role_code === 'OWNER') };
+  }
+
+  async function readMemberRoles(client: pg.PoolClient, branchId: string, userId: string) {
+    const access = await client.query<{ role_code: Actor['roles'][number] }>(
+      'SELECT role_code FROM branch_access_roles WHERE user_id=$1 AND branch_id=$2 ORDER BY role_code', [userId, branchId]
+    );
+
+    return access.rows.map(({ role_code }) => role_code);
+  }
+
+  async function auditMembership(client: pg.PoolClient, actor: Actor, branchId: string, userId: string,
+    action: string, requestId: string, detail: { before: Actor['roles']; after: Actor['roles']; reason?: string }) {
+    await client.query(
+      `INSERT INTO audit_logs(branch_id,actor_id,action,entity_type,entity_id,request_id,reason)
+       VALUES($1,$2,$3,'USER',$4,$5,$6)`, [branchId, actor.id, action, userId, requestId, JSON.stringify(detail)]
+    );
   }
 
   async function branchSetup(actor: Actor, branchId: string): Promise<SetupOverview['branches'][number]> {
@@ -179,37 +215,115 @@ export function createPostgresRepository(pool: pg.Pool): PlatformRepository {
       return { restaurant: mapRestaurant(restaurantResult.rows[0]), branches: await Promise.all(branches.rows.map((row) => branchSetup(actor, row.id))) };
     },
     getBranchSetup: branchSetup,
+    async listBranchMembers(actor, branchId) {
+      assertMembershipAdmin(actor, branchId);
+
+      const result = await pool.query<BranchMember>(
+        `SELECT u.id AS "userId", u.display_name AS "displayName", u.email,
+                COALESCE(array_agg(r.role_code ORDER BY r.role_code) FILTER (WHERE r.role_code IS NOT NULL), '{}') AS roles
+         FROM branch_memberships m JOIN users u ON u.id=m.user_id
+         LEFT JOIN branch_access_roles r USING (user_id, branch_id)
+         WHERE m.branch_id=$1 AND m.revoked_at IS NULL AND u.status='ACTIVE'
+         GROUP BY u.id ORDER BY u.display_name, u.id`, [branchId]
+      );
+
+      return result.rows;
+    },
+    async changeBranchMembership(actor, branchId, input, key, requestId) {
+      assertMembershipAdmin(actor, branchId);
+      const identity = replayIdentity('branch-membership', JSON.stringify([actor.id, branchId]), key);
+      const fingerprint = commandFingerprint('BRANCH_MEMBERSHIP', JSON.stringify(input));
+
+      return withTransaction(async (client) => {
+        const scope = await lockMembershipAdministration(client, actor, branchId);
+
+        const previous = await client.query<{ request_fingerprint: string; response: { userId: string; active: boolean } }>(
+          'SELECT request_fingerprint,response FROM idempotency_records WHERE idempotency_key=$1', [identity]
+        );
+
+        if (previous.rows[0]) {
+          assert(previous.rows[0].request_fingerprint === fingerprint, 'CONFLICT', 'Idempotency-Key đã dùng cho lệnh khác', 409);
+
+          return previous.rows[0].response;
+        }
+
+        const granting = input.action === 'grant';
+
+        const contact = granting ? await client.query<{ id: string }>(
+          `SELECT u.id FROM users u WHERE u.email=$1 AND u.status='ACTIVE'
+           AND (EXISTS (SELECT 1 FROM restaurant_memberships rm WHERE rm.user_id=u.id AND rm.restaurant_id=$2)
+             OR EXISTS (SELECT 1 FROM branch_memberships m JOIN branches b ON b.id=m.branch_id
+               WHERE m.user_id=u.id AND b.restaurant_id=$2 AND (m.revoked_at IS NULL OR m.branch_id=$3)))`,
+          [input.email, scope.restaurantId, branchId]
+        ) : undefined;
+
+        const userId = granting ? contact?.rows[0]?.id : input.userId;
+        assert(userId, 'NOT_FOUND', 'Không tìm thấy tài khoản trong nhà hàng', 404);
+        assert(actor.id !== userId, 'FORBIDDEN', 'Cần quản trị viên khác để đổi quyền của bạn', 403);
+        const before = await readMemberRoles(client, branchId, userId);
+        const after = granting ? input.roles : [];
+        assert(!before.includes('OWNER'), 'FORBIDDEN', 'Không thể thay quyền Owner tại đây', 403);
+        assert(scope.owner || (!before.includes('ADMIN') && !after.includes('ADMIN')),
+          'FORBIDDEN', 'Cần Owner để quản lý quyền Admin', 403);
+
+        const result = granting
+          ? await client.query(
+            `INSERT INTO branch_memberships(user_id,branch_id,use_scoped_roles) VALUES($1,$2,true)
+             ON CONFLICT (user_id,branch_id) DO UPDATE SET revoked_at=NULL,use_scoped_roles=true
+             WHERE branch_memberships.revoked_at IS NOT NULL`, [userId, branchId]
+          )
+          : await client.query('UPDATE branch_memberships SET revoked_at=now() WHERE user_id=$1 AND branch_id=$2 AND revoked_at IS NULL', [userId, branchId]);
+
+        assert(result.rowCount, 'CONFLICT', granting ? 'Tài khoản đã thuộc chi nhánh này' : 'Quyền truy cập đã được thu hồi hoặc không tồn tại', 409);
+        await client.query('DELETE FROM branch_membership_roles WHERE user_id=$1 AND branch_id=$2', [userId, branchId]);
+
+        if (granting) await client.query(
+          'INSERT INTO branch_membership_roles(user_id,branch_id,role_code) SELECT $1,$2,unnest($3::text[])', [userId, branchId, after]
+        );
+        else await client.query('DELETE FROM notification_devices WHERE actor_id=$1 AND branch_id=$2', [userId, branchId]);
+
+        const response = { userId, active: granting };
+        const command = granting ? 'BRANCH_MEMBERSHIP_GRANTED' : 'BRANCH_MEMBERSHIP_REVOKED';
+        await auditMembership(client, actor, branchId, userId, command, requestId, { before, after, reason: input.reason });
+        await client.query(
+          'INSERT INTO idempotency_records(idempotency_key,actor_id,command,response,request_fingerprint) VALUES($1,$2,$3,$4,$5)',
+          [identity, actor.id, command, JSON.stringify(response), fingerprint]
+        );
+
+        return response;
+      });
+    },
     async setBranchRoles(actor, branchId, userId, roles, requestId) {
-      const administrators = branchAccess(actor, branchId).roles;
-      assert(administrators.includes('OWNER') || administrators.includes('ADMIN'), 'FORBIDDEN', 'Branch administrator required', 403);
+      assertMembershipAdmin(actor, branchId);
       assert(actor.id !== userId, 'FORBIDDEN', 'Use another administrator to change your access', 403);
 
       return withTransaction(async (client) => {
-        const membership = await client.query(
-          `SELECT 1 FROM branch_memberships WHERE user_id = $1 AND branch_id = $2 FOR UPDATE`,
+        const scope = await lockMembershipAdministration(client, actor, branchId);
+
+        const membership = await client.query<{ use_scoped_roles: boolean }>(
+          `SELECT use_scoped_roles FROM branch_memberships WHERE user_id = $1 AND branch_id = $2 AND revoked_at IS NULL FOR UPDATE`,
           [userId, branchId]
         );
 
         assert(membership.rowCount, 'NOT_FOUND', 'Branch member not found', 404);
 
-        const owner = await client.query(
-          `SELECT 1 FROM branch_access_roles WHERE user_id = $1 AND branch_id = $2 AND role_code = 'OWNER'`,
-          [userId, branchId]
-        );
+        const before = await readMemberRoles(client, branchId, userId);
+        assert(!before.includes('OWNER'), 'FORBIDDEN', 'Owner access cannot be changed here', 403);
+        assert(scope.owner || (!before.includes('ADMIN') && !roles.includes('ADMIN')), 'FORBIDDEN', 'Cần Owner để quản lý quyền Admin', 403);
 
-        assert(!owner.rowCount, 'FORBIDDEN', 'Owner access cannot be changed here', 403);
-        await client.query('UPDATE branch_memberships SET use_scoped_roles = true WHERE user_id = $1 AND branch_id = $2', [userId, branchId]);
-        await client.query('DELETE FROM branch_membership_roles WHERE user_id = $1 AND branch_id = $2', [userId, branchId]);
-        await client.query(
-          'INSERT INTO branch_membership_roles (user_id, branch_id, role_code) SELECT $1, $2, unnest($3::text[])',
-          [userId, branchId, roles]
-        );
+        if (!membership.rows[0].use_scoped_roles || JSON.stringify(before) !== JSON.stringify([...roles].sort())) {
+          await client.query('UPDATE branch_memberships SET use_scoped_roles = true WHERE user_id = $1 AND branch_id = $2', [userId, branchId]);
+          await client.query('DELETE FROM branch_membership_roles WHERE user_id = $1 AND branch_id = $2', [userId, branchId]);
+          await client.query(
+            'INSERT INTO branch_membership_roles (user_id, branch_id, role_code) SELECT $1, $2, unnest($3::text[])',
+            [userId, branchId, roles]
+          );
+          await auditMembership(client, actor, branchId, userId, 'BRANCH_ROLES_SET', requestId, { before, after: roles });
+        }
 
         const grants = await client.query<{ permission_code: string }>(
           'SELECT DISTINCT permission_code FROM role_permissions WHERE role_code = ANY($1::text[]) ORDER BY permission_code', [roles]
         );
-
-        await audit(client, actor, requestId, 'BRANCH_ROLES_SET', 'USER', userId, branchId);
 
         return { roles, permissions: grants.rows.map(({ permission_code }) => permission_code) };
       });

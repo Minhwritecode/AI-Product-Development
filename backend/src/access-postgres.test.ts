@@ -122,6 +122,40 @@ it.skipIf(!databaseUrl)('isolates roles by branch, separates purchasing and rece
     expect((await app.inject({ url: `/api/v1/stations/KITCHEN/tickets?branchId=${kitchen}`, headers: memberAuth })).statusCode).toBe(200);
     expect((await app.inject({ url: `/api/v1/stations/KITCHEN/tickets?branchId=${cashier}`, headers: memberAuth })).statusCode).toBe(403);
 
+    const membershipPath = `/api/v1/branches/${cashier}/memberships`;
+    const revokePayload = { reason: 'Kết thúc công việc tại chi nhánh' };
+    const revokeHeaders = { ...owner, 'idempotency-key': randomUUID() };
+
+    const revoke = () => app.inject({ method: 'POST', url: `${membershipPath}/${member}/revoke`,
+      headers: revokeHeaders, payload: revokePayload
+    });
+
+    expect((await app.inject({ url: membershipPath, headers: memberAuth })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: `${membershipPath}/usr_owner/revoke`, headers: revokeHeaders, payload: revokePayload })).statusCode).toBe(403);
+    const revoked = await Promise.all([revoke(), revoke()]);
+    expect(revoked.map((response) => response.statusCode), revoked[0].body).toEqual([200, 200]);
+    expect((await app.inject({ url: `/api/v1/branches/${cashier}/billing`, headers: memberAuth })).statusCode).toBe(403);
+    expect((await app.inject({ url: `/api/v1/stations/KITCHEN/tickets?branchId=${kitchen}`, headers: memberAuth })).statusCode).toBe(200);
+    const remaining = await app.inject({ url: membershipPath, headers: owner });
+    expect(remaining.statusCode, remaining.body).toBe(200);
+    expect(remaining.json().data).not.toEqual(expect.arrayContaining([expect.objectContaining({ userId: member })]));
+
+    const grant = await app.inject({ method: 'POST', url: `${membershipPath}/grant`,
+      headers: { ...owner, 'idempotency-key': randomUUID() },
+      payload: { email: `${member}@luminex.local`, roles: ['CASHIER'], reason: 'Bổ sung vào ca thu ngân' }
+    });
+
+    expect(grant.statusCode, grant.body).toBe(200);
+    expect((await app.inject({ url: `/api/v1/branches/${cashier}/billing`, headers: memberAuth })).statusCode).toBe(200);
+
+    const lifecycleAudit = await pool.query(`SELECT action, reason FROM audit_logs
+      WHERE entity_id=$1 AND action IN ('BRANCH_MEMBERSHIP_GRANTED','BRANCH_MEMBERSHIP_REVOKED') ORDER BY occurred_at`, [member]);
+
+    expect(lifecycleAudit.rows.map(({ action, reason }) => [action, JSON.parse(reason)])).toEqual([
+      ['BRANCH_MEMBERSHIP_REVOKED', { before: ['CASHIER'], after: [], reason: revokePayload.reason }],
+      ['BRANCH_MEMBERSHIP_GRANTED', { before: [], after: ['CASHIER'], reason: 'Bổ sung vào ca thu ngân' }]
+    ]);
+
     const po = {
       branchId: cashier, supplierId: 'supplier_fresh',
       lines: [{ ingredientId: 'ingredient_chicken', orderedQuantity: 2, unit: 'kg' }]

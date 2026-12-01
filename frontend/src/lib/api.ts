@@ -3,6 +3,8 @@ import type { BillingBill, BillingBody, BillingWorkspace, Receipt, Reconciliatio
 
 export type ApiError = { code: string; message: string; fields?: Record<string, string | number | boolean | null> };
 
+export type BranchMember = { userId: string; displayName: string; email: string; roles: string[] };
+
 export type ApiEnvelope<T> = {
   data: T | null;
   meta: { requestId: string };
@@ -229,6 +231,10 @@ export function createApiClient(baseUrl: string, onUnauthorized?: (token: string
     me: async (token: string) => (await request<{ user: SessionUser }>('/v1/auth/me', {}, token)).user,
     workspaceContext: (token: string) => request<{ user: SessionUser; branches: WorkspaceBranch[] }>('/v1/workspace/context', {}, token),
     branchSetup: (token: string, branchId: string) => request<Branch>(`/v1/branches/${encodeURIComponent(branchId)}/setup`, {}, token),
+    branchMembers: (token: string, branchId: string) =>
+      request<BranchMember[]>(`/v1/branches/${encodeURIComponent(branchId)}/memberships`, {}, token),
+    membershipCommand: (token: string, branchId: string, action: string, key: string, input: { email?: string; roles?: string[]; reason?: string }) =>
+      request<unknown>(`/v1/branches/${encodeURIComponent(branchId)}/memberships/${action}`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input) }, token),
     overview: (token: string) => request<SetupOverview>('/v1/setup/overview', {}, token),
     floorBoard: (token: string, branchId: string) => request<FloorBoard>(`/v1/branches/${encodeURIComponent(branchId)}/floor`, {}, token),
     holdTable: (token: string, input: { branchId: string; tableId: string; partySize: number; minutes: number }) => request<{ id: string; tableId: string; expiresAt: string }>('/v1/table-holds', { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify(input) }, token),

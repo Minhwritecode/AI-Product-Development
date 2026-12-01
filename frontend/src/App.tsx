@@ -18,6 +18,8 @@ const MasterDataPanel = lazy(() => import('./features/boh/MasterDataPanel').then
 
 const StaffOperationsPanel = lazy(() => import('./features/boh/StaffOperationsPanel').then((module) => ({ default: module.StaffOperationsPanel })));
 
+const BranchMembershipPanel = lazy(() => import('./features/operations/BranchMembershipPanel').then((module) => ({ default: module.BranchMembershipPanel })));
+
 const FloorPanel = lazy(() => import('./features/foh/FloorPanel').then((module) => ({ default: module.FloorPanel })));
 
 const ServingPanel = lazy(() => import('./features/foh/ServingPanel').then((module) => ({ default: module.ServingPanel })));
@@ -433,6 +435,9 @@ function App() {
             <AreaCard key={area.id} area={area} onAddTable={hasPermission(access, 'table:write') ? (selected) => setModal({ type: 'table', area: selected }) : undefined} />)}
             {!branchSetup.areas.length && <p className="empty-state">Chưa có khu vực và bàn.</p>}
           </div>
+          {access.roles.some((role) => role === 'OWNER' || role === 'ADMIN') &&
+            <BranchMembershipPanel api={api} token={token} branchId={branch.id} actorId={user.id} roleLabels={roleLabels}
+              canManageAdmin={access.roles.includes('OWNER')} />}
         </section>}
         </WorkspaceLoadBoundary>
       </div>

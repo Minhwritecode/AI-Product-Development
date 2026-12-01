@@ -238,7 +238,7 @@ Dùng bản prerelease trên staging. Trước khi chuyển traffic, sao lưu Po
 | P0 | Đối soát dữ liệu tồn lịch sử | Nhập, chuyển, kiểm kê và hao hụt mới đã quy đổi đơn vị tồn. Dòng tồn cũ lẫn đơn vị được đánh dấu và khóa ghi cho đến khi đối soát bằng chứng từ và kiểm kê thực tế. |
 | P0 | Nghiệm thu thu tiền mặt và phục hồi staging | Đóng được ca theo timezone và vai trò đúng. Kiểm chứng snapshot, một luồng rollback đã diễn tập và cảnh báo có người tiếp nhận. |
 | P1 | Giảm dữ liệu nạp đầu phiên và thêm test UI | Phiên nạp quyền và danh sách chi nhánh qua một request. Màn hình tải riêng theo luồng. Chrome smoke kiểm tra bàn phím, mất mạng khi đăng xuất, QR 320px và workspace tablet/desktop. |
-| P1 | Hoàn thiện FOH và quản trị tài khoản | Đổi lịch theo giờ phục vụ và sức chứa. QR gắn với phiên đang phục vụ và hỗ trợ đổi, thu hồi có audit. Còn gộp bàn và quản trị vòng đời membership. |
+| P1 | Hoàn thiện FOH và quản trị tài khoản | Đổi lịch theo giờ phục vụ và sức chứa. QR gắn với phiên phục vụ và hỗ trợ đổi, thu hồi có audit. Cấu hình chi nhánh quản lý quyền của tài khoản hiện hữu. Còn gộp bàn, tạo và vô hiệu hóa tài khoản. |
 | P1 | Bàn giao kho và mobile | Điều chỉnh, đảo bút toán, khóa kỳ, tài liệu và test nghiệm thu trên thiết bị. Gateway/POS/push thật nằm trong đợt nghiệm thu tích hợp. |
 
 ## Tài liệu

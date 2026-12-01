@@ -109,6 +109,15 @@ thái hoặc gửi yêu cầu. Đổi lịch, đổi QR và thu hồi QR yêu c�
 
 ## Quyền vận hành theo chi nhánh
 
+`GET /api/v1/branches/:branchId/memberships` liệt kê thành viên và vai trò hiện
+tại cho Owner hoặc Admin tại chi nhánh. `POST …/memberships/grant` cấp quyền cho
+tài khoản hiện hữu của cùng nhà hàng theo `email`, `roles` và `reason`.
+`POST …/memberships/:userId/revoke` thu hồi quyền chi nhánh bằng `reason`. Hai
+lệnh yêu cầu `Idempotency-Key` và ghi actor, lý do, vai trò trước và sau. Việc
+thu hồi có hiệu lực ở request tiếp theo và gỡ thiết bị nhận thông báo của tài
+khoản ở chi nhánh đó. Chỉ Owner được quản lý quyền Admin. Quyền Owner dùng quy
+trình quản trị riêng.
+
 `POST /api/v1/branches/:branchId/memberships/:userId/set-roles` thay toàn bộ vai trò
 của một thành viên đã được cấp chi nhánh bằng `{ "roles": ["CASHIER"] }`. Owner
 hoặc Admin của chi nhánh được gọi lệnh, thay đổi có audit. Mảng rỗng thu hồi
