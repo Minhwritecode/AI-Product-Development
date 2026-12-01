@@ -408,8 +408,8 @@ function App() {
         {access.roles.some((role) => role === 'SERVER' || role === 'MANAGER') &&
           <DevicePushSettings api={api} auth={token} branchId={branch.id} />}
         <WorkspaceLoadBoundary key={activeView}>
-        {activeView === 'foh' && <FohQueuePanel api={api} token={token} branchId={branch.id} onError={setError} />}
-        {activeView === 'floor' && <FloorPanel api={api} token={token} branchId={branch.id} />}
+        {activeView === 'foh' && <FohQueuePanel api={api} token={token} branchId={branch.id} timezone={branch.timezone} onError={setError} />}
+        {activeView === 'floor' && <FloorPanel api={api} token={token} branchId={branch.id} canManageQr={access.roles.some((role) => role === 'OWNER' || role === 'ADMIN')} />}
         {activeView === 'kds' && <StationKdsPanel api={api} token={token} branchId={branch.id} roles={access.roles} />}
         {activeView === 'serving' && <ServingPanel api={api} token={token} branchId={branch.id} />}
         {activeView === 'billing' && <BillingPanel api={api} token={token} branchId={branch.id} managers={access.roles.some((role) => managementRoles.includes(role))} />}

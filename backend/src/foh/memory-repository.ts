@@ -7,6 +7,7 @@ export function createMemoryFohRepository(): FohRepository {
   const reservations = new Map<string, Reservation>();
   const queueIdempotency = new Map<string, QueueEntry>();
   const reservationIdempotency = new Map<string, Reservation>();
+  const reschedules = new Map<string, { fingerprint: string; response: Reservation }>();
   const operatingStates = new Map<string, { state: OperatingState; reason: string }>([['branch_central', { state: 'OPEN', reason: 'Service đang mở' }]]);
 
   function status(branchId: string): FrontDoorStatus {
@@ -145,6 +146,39 @@ export function createMemoryFohRepository(): FohRepository {
       reservationIdempotency.set(`create:${idempotencyKey}`, reservation);
 
       return copyReservation(reservation);
+    },
+
+    async rescheduleReservation(actor, reservationId, input, key) {
+      const reservation = reservations.get(reservationId);
+      assert(reservation, 'NOT_FOUND', 'Reservation not found', 404);
+      assertPermission(actor, 'reservation:write', reservation.branchId);
+      const identity = JSON.stringify([actor.id, key]);
+      const fingerprint = JSON.stringify([reservationId, input]);
+      const previous = reschedules.get(identity);
+
+      if (previous) {
+        assert(previous.fingerprint === fingerprint, 'CONFLICT', 'Idempotency-Key đã dùng cho lệnh khác', 409);
+
+        return copyReservation(previous.response);
+      }
+
+      expireReservations(reservation.branchId);
+      assert(['HELD','CONFIRMED'].includes(reservation.status), 'CONFLICT', 'Không thể đổi lịch giữ chỗ này', 409);
+      const start = Date.parse(input.reservedFor);
+      assert(start > Date.now(), 'VALIDATION_ERROR', 'Giờ mới phải ở tương lai', 422);
+      const duration = input.durationMinutes ?? reservation.durationMinutes;
+
+      const competing = [...reservations.values()].filter((item) => item.id !== reservationId && item.branchId === reservation.branchId
+        && ['HELD','CONFIRMED','ARRIVED'].includes(item.status) && overlaps(item, start, duration));
+
+      assert(competing.length < 3, 'RESERVATION_UNAVAILABLE', 'Không còn bàn phù hợp', 409);
+      reservation.reservedFor = new Date(start).toISOString();
+      reservation.durationMinutes = duration;
+      reservation.updatedAt = new Date().toISOString();
+      const response = copyReservation(reservation);
+      reschedules.set(identity, { fingerprint, response });
+
+      return copyReservation(response);
     },
 
     async commandReservation(actor, reservationId, command, idempotencyKey) {

@@ -91,6 +91,22 @@ gửi số thẻ, thông tin chủ thẻ hoặc dữ liệu cá nhân trong webh
 Đây là hợp đồng dành cho gateway do đơn vị vận hành kết nối. Máy thanh toán,
 quy trình settlement và việc lưu biên nhận pháp lý phụ thuộc cấu hình triển khai.
 
+## Đổi lịch và QR tại bàn
+
+Host hoặc nhân viên có quyền đặt bàn gọi
+`POST /api/v1/reservations/:reservationId/reschedule` với `reservedFor` theo ISO 8601,
+`reason` và `durationMinutes` nếu cần đổi thời lượng. Giữ nguyên mã, số khách và
+trạng thái của lịch. Lịch đang giữ chỗ phải còn hạn giữ. Chi nhánh kiểm tra giờ
+phục vụ, sức chứa và các lịch trùng trước khi ghi lịch mới cùng audit. Danh sách
+`GET /api/v1/reservations?branchId=…&date=YYYY-MM-DD` dùng ngày địa phương của chi nhánh.
+
+`POST /api/v1/tables/:tableId/qr-token` cấp link cho phiên đang phục vụ. Owner
+hoặc Admin tại chi nhánh gọi `POST /api/v1/tables/:tableId/token/rotate` hoặc
+`POST /api/v1/tables/:tableId/token/revoke` với `reason`. Hai lệnh vô hiệu hóa
+các link của phiên bản cũ và ghi audit. Lệnh rotate trả link mới cho phiên hiện tại.
+Mã hết hạn, sai phiên hoặc đã thu hồi trả lỗi chung khi khách mở menu, xem trạng
+thái hoặc gửi yêu cầu. Đổi lịch, đổi QR và thu hồi QR yêu cầu `Idempotency-Key`.
+
 ## Quyền vận hành theo chi nhánh
 
 `POST /api/v1/branches/:branchId/memberships/:userId/set-roles` thay toàn bộ vai trò

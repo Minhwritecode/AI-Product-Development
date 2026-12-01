@@ -254,6 +254,18 @@ describe.each(backends)('F-20/F-21 station and serving (%s)', (mode) => {
         await app.inject({ url: '/api/v1/auth/logout', method: 'POST', headers: auth });
         expect((await app.inject({ url: devicePath, headers: auth })).statusCode).toBe(401);
 
+        const rotation = { reason: 'Link đã bị chia sẻ' };
+        const rotated = await post('/tables/table_01/token/rotate', 'round-qr-rotate', rotation);
+        expect(rotated.statusCode, rotated.body).toBe(200);
+        expect(rotated.json().data.token).not.toBe(tableToken);
+        expect((await post('/tables/table_01/token/rotate', 'round-qr-rotate', rotation)).json().data).toEqual(rotated.json().data);
+        expect((await guestStatus()).statusCode).toBe(401);
+        const newQrHeaders = { 'x-table-token': String(rotated.json().data.token) };
+        expect((await app.inject({ url: '/api/v1/guest/table-menu', headers: newQrHeaders })).statusCode).toBe(200);
+        expect((await post('/tables/table_01/token/revoke', 'round-qr-revoke', { reason: 'Kết thúc phục vụ QR' })).json().data).toEqual({ revoked: true });
+        expect((await app.inject({ url: '/api/v1/guest/table-menu', headers: newQrHeaders })).statusCode).toBe(401);
+        expect((await pool.query("SELECT count(*)::int AS count FROM audit_logs WHERE entity_id='table_01' AND action IN ('TABLE_QR_ROTATE','TABLE_QR_REVOKE')")).rows[0].count).toBe(2);
+
         const vacated = await post(`/service-sessions/${seated.json().data.id}/vacate`, 'round-test-vacate');
         expect(vacated.statusCode).toBe(200);
         expect((await guestStatus()).statusCode).toBe(401);

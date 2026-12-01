@@ -2,7 +2,7 @@ import { replayIdentity, commandFingerprint } from '../platform/replay-identity.
 import { snapshotOrderRecipes } from '../insights/recipe-snapshot.js';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
-import { assert, assertBranchScope, assertPermission } from '../platform/errors.js';
+import { assert, assertBranchScope, assertPermission, branchAccess } from '../platform/errors.js';
 import type { Order, OrderRepository } from './types.js';
 import type { TicketStatus } from '../station/types.js';
 import { guestRoundStatus } from './guest-status.js';
@@ -99,6 +99,35 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
     }
   }
 
+  type TableQr = { branch_id: string; qr_token_version: number; session_id: string | null };
+
+  function authorizeQrAdmin(actor: Parameters<OrderRepository['issueTableToken']>[0], branchId: string) {
+    assert(branchAccess(actor, branchId).roles.some((role) => role === 'ADMIN' || role === 'OWNER'),
+      'FORBIDDEN', 'Cần quyền quản trị tại chi nhánh', 403);
+  }
+
+  async function readTableQr(executor: Pick<pg.Pool, 'query'>, tableId: string, lock = false) {
+    const result = await executor.query<TableQr>(
+      `SELECT area.branch_id, t.qr_token_version, session.id AS session_id
+       FROM restaurant_tables t JOIN areas area ON area.id = t.area_id
+       LEFT JOIN service_sessions session ON session.table_id = t.id AND session.branch_id = area.branch_id AND session.status = 'ACTIVE'
+       WHERE t.id = $1 ${lock ? 'FOR UPDATE OF t' : ''}`, [tableId]
+    );
+
+    assert(result.rows[0], 'NOT_FOUND', 'Không tìm thấy bàn', 404);
+
+    return result.rows[0];
+  }
+
+  function signTableQr(tableId: string, table: TableQr, expiresAt: number) {
+    assert(table.session_id, 'CONFLICT', 'Cần xếp khách trước khi tạo mã QR', 409);
+
+    const token = issueTableToken({ tableId, branchId: table.branch_id, version: table.qr_token_version,
+      sessionId: table.session_id, expiresAt }, tokenSecret);
+
+    return { token, expiresAt: new Date(expiresAt).toISOString() };
+  }
+
   return {
     async createDraft(actor, input, key, requestId) {
       assertPermission(actor, 'queue:write', input.branchId);
@@ -175,17 +204,35 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
     }
     ,
     async issueTableToken(actor, tableId) {
-      const found = await pool.query<{ branch_id: string; qr_token_version: number; session_id: string | null }>(
-        `SELECT a.branch_id, t.qr_token_version, session.id AS session_id
-         FROM restaurant_tables t JOIN areas a ON a.id = t.area_id
-         LEFT JOIN service_sessions session ON session.table_id = t.id AND session.branch_id = a.branch_id AND session.status = 'ACTIVE'
-         WHERE t.id = $1`, [tableId]
-      );
+      const table = await readTableQr(pool, tableId);
+      assertPermission(actor, 'queue:write', table.branch_id);
 
-      assert(found.rowCount, 'NOT_FOUND', 'Table not found', 404); assertPermission(actor, 'queue:write', found.rows[0].branch_id);
-      const expiresAt = new Date(Date.now() + 8 * 60 * 60_000);
+      return signTableQr(tableId, table, Date.now() + 8 * 60 * 60_000);
+    },
+    async changeTableToken(actor, tableId, action, reason, key, requestId) {
+      const table = await readTableQr(pool, tableId);
+      authorizeQrAdmin(actor, table.branch_id);
 
-      return { token: issueTableToken({ tableId, branchId: found.rows[0].branch_id, version: found.rows[0].qr_token_version, sessionId: found.rows[0].session_id ?? undefined, expiresAt: expiresAt.getTime() }, tokenSecret), expiresAt: expiresAt.toISOString() };
+      const changed = await transaction(actor.id, key, 'TABLE_QR_' + action, JSON.stringify([tableId, reason]), async (client) => {
+        const current = await readTableQr(client, tableId, true);
+        authorizeQrAdmin(actor, current.branch_id);
+        assert(action !== 'rotate' || current.session_id, 'CONFLICT', 'Cần xếp khách trước khi tạo mã QR', 409);
+
+        const updated = await client.query<{ qr_token_version: number }>(
+          'UPDATE restaurant_tables SET qr_token_version = qr_token_version + 1 WHERE id = $1 RETURNING qr_token_version', [tableId]
+        );
+
+        await client.query(
+          `INSERT INTO audit_logs(branch_id, actor_id, action, entity_type, entity_id, request_id, reason)
+           VALUES($1,$2,$3,'TABLE',$4,$5,$6)`, [current.branch_id, actor.id, 'TABLE_QR_' + action.toUpperCase(), tableId, requestId, reason]
+        );
+
+        return { table: { ...current, qr_token_version: updated.rows[0].qr_token_version }, expiresAt: Date.now() + 8 * 60 * 60_000 };
+      });
+
+      if (action === 'revoke') return { revoked: true };
+
+      return { ...signTableQr(tableId, changed.table, changed.expiresAt), revoked: false };
     },
     async guestServiceStatus(token) {
       const payload = verifyTableToken(token, tokenSecret);
@@ -218,21 +265,36 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
 
     async guestMenu(token) {
       const payload = verifyTableToken(token, tokenSecret);
-      const table = await pool.query<{ id: string; label: string; qr_token_version: number }>('SELECT t.id,t.label,t.qr_token_version FROM restaurant_tables t JOIN areas a ON a.id=t.area_id WHERE t.id=$1 AND a.branch_id=$2', [payload.tableId, payload.branchId]);
-      assert(table.rowCount && table.rows[0].qr_token_version === payload.version, 'UNAUTHENTICATED', 'Table QR is invalid', 401);
-      const session = await pool.query<{ id: string }>('SELECT id FROM service_sessions WHERE table_id=$1 AND branch_id=$2 AND status=$3', [payload.tableId, payload.branchId, 'ACTIVE']);
-      assert(session.rowCount, 'CONFLICT', 'There is no active table session', 409);
-      assert(!payload.sessionId || payload.sessionId === session.rows[0].id, 'UNAUTHENTICATED', 'Table QR is invalid', 401);
+      assert(payload.sessionId, 'UNAUTHENTICATED', 'Table QR is invalid', 401);
+
+      const table = await pool.query<{ id: string; label: string }>(
+        `SELECT t.id, t.label FROM service_sessions session
+         JOIN restaurant_tables t ON t.id = session.table_id
+         WHERE session.id=$1 AND t.id=$2 AND session.branch_id=$3
+           AND session.status='ACTIVE' AND t.qr_token_version=$4`,
+        [payload.sessionId, payload.tableId, payload.branchId, payload.version]
+      );
+
+      assert(table.rows[0], 'UNAUTHENTICATED', 'Table QR is invalid', 401);
       const items = await pool.query<{ id: string; name: string; description: string; price: string; currency: string; allergen_codes: string[]; station_code: 'KITCHEN' | 'BAR' }>('SELECT mi.id,mi.name,mi.description,mi.price,mi.currency,mi.allergen_codes,mi.station_code FROM menu_items mi JOIN branches b ON b.restaurant_id=mi.restaurant_id WHERE b.id=$1 AND mi.status=$2 ORDER BY mi.name', [payload.branchId, 'PUBLISHED']);
 
-      return { branchId: payload.branchId, tableId: payload.tableId, tableLabel: table.rows[0].label, serviceSessionId: session.rows[0].id, items: items.rows.map((item) => ({ id: item.id, name: item.name, description: item.description, price: Number(item.price), currency: item.currency, allergenCodes: item.allergen_codes, stationCode: item.station_code })) };
+      return { branchId: payload.branchId, tableId: payload.tableId, tableLabel: table.rows[0].label, serviceSessionId: payload.sessionId, items: items.rows.map((item) => ({ id: item.id, name: item.name, description: item.description, price: Number(item.price), currency: item.currency, allergenCodes: item.allergen_codes, stationCode: item.station_code })) };
     },
     async submitGuestRequest(token, lines, key) {
       assert(lines.length > 0, 'VALIDATION_ERROR', 'At least one request line is required');
+      const claims = verifyTableToken(token, tokenSecret);
       const guest = await this.guestMenu(token);
 
       return transaction(`guest:${guest.serviceSessionId}`, key, 'GUEST_ADD_ON', JSON.stringify(lines), async (client) => {
         await assertSessionOrdering(client, guest.serviceSessionId, guest.branchId);
+
+        const table = await client.query(
+          `SELECT 1 FROM restaurant_tables t JOIN service_sessions session ON session.table_id = t.id
+           WHERE t.id=$1 AND t.qr_token_version=$2 AND session.id=$3 AND session.status='ACTIVE'
+           FOR SHARE OF t`, [claims.tableId, claims.version, guest.serviceSessionId]
+        );
+
+        assert(table.rowCount, 'UNAUTHENTICATED', 'Table QR is invalid', 401);
         const id = `request_${randomUUID()}`;
         const created = await client.query<{ id: string; branch_id: string; service_session_id: string; status: 'SUBMITTED'; payload: { lines: import('./types.js').OrderLineInput[] }; created_at: Date }>('INSERT INTO foh_requests(id,branch_id,service_session_id,payload) VALUES($1,$2,$3,$4) RETURNING id,branch_id,service_session_id,status,payload,created_at', [id, guest.branchId, guest.serviceSessionId, JSON.stringify({ lines })]);
         const row = created.rows[0];

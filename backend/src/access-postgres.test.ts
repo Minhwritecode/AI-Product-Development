@@ -3,11 +3,55 @@ import pg from 'pg';
 import { expect, it } from 'vitest';
 import { buildApp } from './app.js';
 import { createPostgresBillingRepository } from './billing/postgres-repository.js';
+import { createPostgresFohRepository } from './foh/postgres-repository.js';
 import { createPostgresOperationsRepository } from './operations/postgres-repository.js';
 import { createPostgresRepository } from './platform/postgres-repository.js';
 import { createPostgresStationRepository } from './station/postgres-repository.js';
 
 const databaseUrl = process.env.ACCESS_TEST_DATABASE_URL;
+
+it.skipIf(!databaseUrl)('validates local reservation availability, scopes rescheduling and records one audit event per retry', async () => {
+  const pool = new pg.Pool({ connectionString: databaseUrl });
+  const app = buildApp({ repository: createPostgresRepository(pool), fohRepository: createPostgresFohRepository(pool) });
+
+  try {
+    const login = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: {
+      email: 'admin@luminex.local', password: 'luminex-demo'
+    } });
+
+    expect(login.statusCode).toBe(200);
+    const headers = { authorization: `Bearer ${String(login.json().data.token)}` };
+
+    const start = await app.inject({ method: 'POST', url: '/api/v1/reservations',
+      headers: { ...headers, 'idempotency-key': randomUUID() },
+      payload: { branchId: 'branch_central', reservedFor: '2099-01-15T12:00:00+07:00', partySize: 2, language: 'vi' }
+    });
+
+    expect(start.statusCode, start.body).toBe(201);
+    const id = String(start.json().data.id);
+    const url = `/api/v1/reservations/${id}/reschedule`;
+    const key = randomUUID();
+
+    const post = (reservedFor: string, reason = 'Khách yêu cầu đổi giờ') => app.inject({
+      method: 'POST', url, headers: { ...headers, 'idempotency-key': key }, payload: { reservedFor, reason, durationMinutes: 60 }
+    });
+
+    expect((await post('2099-01-16T07:00:00+07:00')).statusCode).toBe(409);
+    const changed = await Promise.all([post('2099-01-16T12:30:00+07:00'), post('2099-01-16T12:30:00+07:00')]);
+    expect(changed.map((response) => response.statusCode), changed[0].body).toEqual([200, 200]);
+    expect(changed[0].json().data).toMatchObject({ id, status: 'HELD', reservedFor: '2099-01-16T05:30:00.000Z', durationMinutes: 60 });
+    expect(changed[1].json().data).toEqual(changed[0].json().data);
+    expect((await post('2099-01-16T13:00:00+07:00')).statusCode).toBe(409);
+    const scheduled = await app.inject({ url: '/api/v1/reservations?branchId=branch_central&date=2099-01-16', headers });
+    expect(scheduled.json().data).toEqual(expect.arrayContaining([expect.objectContaining({ id })]));
+    const audit = await pool.query('SELECT reason FROM audit_logs WHERE action=$1 AND entity_id=$2', ['RESERVATION_RESCHEDULED', id]);
+    expect(audit.rows).toHaveLength(1);
+    expect(JSON.parse(audit.rows[0].reason)).toMatchObject({ reason: 'Khách yêu cầu đổi giờ' });
+  } finally {
+    await app.close();
+    await pool.end();
+  }
+});
 
 it.skipIf(!databaseUrl)('isolates roles by branch, separates purchasing and receiving, and scopes warehouse reads', async () => {
   const pool = new pg.Pool({ connectionString: databaseUrl });

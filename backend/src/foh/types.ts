@@ -20,6 +20,8 @@ export type CreateQueueInput = { branchId: string; partySize: number; timeBudget
 
 export type CreateReservationInput = { branchId: string; partySize: number; reservedFor: string; durationMinutes?: number; language: GuestLanguage; nickname?: string };
 
+export type ReservationChange = { reservedFor: string; durationMinutes?: number; reason: string };
+
 export type FohRepository = {
   getFrontDoorStatus(branchId: string): Promise<FrontDoorStatus>;
   joinQueue(input: CreateQueueInput, idempotencyKey: string): Promise<QueueEntry>;
@@ -29,6 +31,7 @@ export type FohRepository = {
   commandQueue(actor: Actor, queueId: string, command: 'call' | 'seat' | 'cancel' | 'expire', requestId: string, reason?: string): Promise<QueueEntry>;
   listReservations(actor: Actor, branchId: string, date?: string): Promise<Reservation[]>;
   createReservation(actor: Actor, input: CreateReservationInput, idempotencyKey: string, requestId: string): Promise<Reservation>;
+  rescheduleReservation(actor: Actor, reservationId: string, input: ReservationChange, key: string, requestId: string): Promise<Reservation>;
   commandReservation(actor: Actor, reservationId: string, command: 'confirm' | 'arrive' | 'cancel' | 'no-show', idempotencyKey: string, requestId: string): Promise<Reservation>;
   setOperatingState(actor: Actor, branchId: string, state: OperatingState, reason: string, requestId: string): Promise<FrontDoorStatus>;
 };

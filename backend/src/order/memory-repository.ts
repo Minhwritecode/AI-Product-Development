@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { assert, assertBranchScope, assertPermission } from '../platform/errors.js';
+import { assert, assertBranchScope, assertPermission, branchAccess } from '../platform/errors.js';
 import type { Order, OrderRepository } from './types.js';
 import type { StationRepository } from '../station/types.js';
 import { guestRoundStatus } from './guest-status.js';
@@ -10,6 +10,7 @@ export function createMemoryOrderRepository(station?: StationRepository): OrderR
   const replay = new Map<string, Order>();
   const menu = new Map([['item_chicken', { itemName: 'Gà nướng thảo mộc', unitPrice: 185000, currency: 'VND', stationCode: 'KITCHEN' as const, status: 'PUBLISHED' }], ['item_coffee', { itemName: 'Cà phê sữa', unitPrice: 55000, currency: 'VND', stationCode: 'BAR' as const, status: 'PUBLISHED' }]]);
   const requests = new Map<string, { id: string; branchId: string; serviceSessionId: string; status: 'SUBMITTED' | 'ACKNOWLEDGED' | 'REJECTED' | 'COMPLETED'; lines: import('./types.js').OrderLineInput[]; orderId?: string; createdAt: string }>();
+  const qrCommands = new Map<string, { action: string; reason: string; response: { token?: string; expiresAt?: string; revoked: boolean } }>();
   const table = { id: 'table_02', branchId: 'branch_central', label: 'T02', version: 1, serviceSessionId: 'service_demo' };
   const secret = 'luminex-local-development-secret';
 
@@ -61,6 +62,30 @@ export function createMemoryOrderRepository(station?: StationRepository): OrderR
 
       return { token: issueTableToken({ tableId, branchId: table.branchId, version: table.version, sessionId: table.serviceSessionId, expiresAt: expiresAt.getTime() }, secret), expiresAt: expiresAt.toISOString() };
     },
+    async changeTableToken(actor, tableId, action, _reason, key) {
+      assert(tableId === table.id, 'NOT_FOUND', 'Table not found', 404);
+      assert(branchAccess(actor, table.branchId).roles.some((role) => role === 'OWNER' || role === 'ADMIN'), 'FORBIDDEN', 'Branch administrator required', 403);
+      const existing = qrCommands.get(actor.id + ':' + key);
+
+      if (existing) {
+        assert(existing.action === action && existing.reason === _reason, 'CONFLICT', 'Idempotency-Key đã dùng cho lệnh khác', 409);
+
+        return existing.response;
+      }
+
+      table.version++;
+      const expiresAt = new Date(Date.now() + 8 * 60 * 60_000);
+
+      const response = action === 'revoke' ? { revoked: true } : {
+        revoked: false, expiresAt: expiresAt.toISOString(),
+        token: issueTableToken({ tableId, branchId: table.branchId, version: table.version,
+          sessionId: table.serviceSessionId, expiresAt: expiresAt.getTime() }, secret)
+      };
+
+      qrCommands.set(actor.id + ':' + key, { action, reason: _reason, response });
+
+      return response;
+    },
     async guestServiceStatus(token) {
       const payload = verifyTableToken(token, secret);
       assert(payload.tableId === table.id && payload.branchId === table.branchId && payload.version === table.version &&
@@ -77,7 +102,7 @@ export function createMemoryOrderRepository(station?: StationRepository): OrderR
 
     async guestMenu(token) {
       const payload = verifyTableToken(token, secret);
-      assert(payload.tableId === table.id && payload.branchId === table.branchId && payload.version === table.version, 'UNAUTHENTICATED', 'Table QR is invalid', 401);
+      assert(payload.tableId === table.id && payload.branchId === table.branchId && payload.version === table.version && payload.sessionId === table.serviceSessionId, 'UNAUTHENTICATED', 'Table QR is invalid', 401);
 
       return { branchId: table.branchId, tableId: table.id, tableLabel: table.label, serviceSessionId: table.serviceSessionId, items: [...menu.entries()].map(([id, item]) => ({ id, name: item.itemName, description: '', price: item.unitPrice, currency: item.currency, allergenCodes: [], stationCode: item.stationCode })) };
     },
