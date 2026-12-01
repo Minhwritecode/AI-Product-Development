@@ -140,8 +140,14 @@ export function createPostgresRepository(pool: pg.Pool): PlatformRepository {
       return Boolean(result.rowCount);
     },
     async revokeSession(sessionId, actor, requestId) {
-      await pool.query('INSERT INTO session_revocations (session_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [sessionId, actor.id]);
-      await audit(pool, actor, requestId, 'SESSION_REVOKED', 'SESSION', sessionId);
+      await withTransaction(async (client) => {
+        const revoked = await client.query(
+          'INSERT INTO session_revocations (session_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+          [sessionId, actor.id]
+        );
+
+        if (revoked.rowCount) await audit(client, actor, requestId, 'SESSION_REVOKED', 'SESSION', sessionId);
+      });
     },
     async getSetupOverview(actor) {
       const restaurantResult = await pool.query<{ id: string; name: string; default_currency: string; default_locale: string; status: Restaurant['status'] }>('SELECT id, name, default_currency, default_locale, status FROM restaurants WHERE id = $1', [actor.restaurantIds[0]]);

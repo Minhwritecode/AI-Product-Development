@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Node.js 20+
+- Node.js 22.12+
 - npm 10+
 - Docker Desktop / Docker Engine với Compose v2
 - Git
@@ -20,8 +20,11 @@ docker compose version
 
 ```bash
 cp .env.example .env
-npm install
+npm ci
 make cloud-config-check
+set -a
+. ./.env
+set +a
 npm run db:migrate --workspace backend
 npm run db:seed --workspace backend
 npm run dev
@@ -49,7 +52,7 @@ permission scope, error contract and test fixture exist.
 ## Environment policy
 
 - `.env` chỉ chứa connection string tới cloud development/staging; không commit.
-- Không chạy PostgreSQL local và không dùng database local làm source of truth.
+- PostgreSQL tạm dành cho CI và smoke test Docker. Hạ tầng cloud giữ dữ liệu phát triển và staging.
 - `DATABASE_URL` phải là managed PostgreSQL; `DATABASE_SSL=true` là mặc định.
 - `REDIS_URL` ưu tiên managed Redis; Redis chỉ là cache/rate-limit/session support.
 - `LLM_PROVIDER=mock` dùng để phát triển không gọi provider thật.
@@ -74,8 +77,8 @@ Migration chạy theo thứ tự từ database cloud rỗng; seed chỉ dành ch
 hoặc staging:
 
 ```bash
-npm run db:migrate
-npm run db:seed
+npm run db:migrate --workspace backend
+npm run db:seed --workspace backend
 ```
 
 ## Troubleshooting
@@ -84,5 +87,7 @@ npm run db:seed
 - DB connection fail: kiểm tra `DATABASE_URL`, TLS option, provider allowlist và `/ready`.
 - Dashboard stale: kiểm tra managed Redis health hoặc fallback query DB.
 - AI fail: đổi `LLM_PROVIDER=mock`; kiểm tra schema/output trước khi thử provider thật.
+
+Để kiểm tra hai image với PostgreSQL tạm, xem [Docker smoke test](../../README.md#cách-2--kiểm-tra-docker-với-database-tạm).
 
 Chi tiết provider, secret và backup nằm tại [Cloud Database & Runtime Configuration](cloud-database.md).

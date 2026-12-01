@@ -127,5 +127,5 @@ if (databaseUrl) {
       await app.close();
       await pool.end();
     }
-  });
+  }, 15_000);
 }

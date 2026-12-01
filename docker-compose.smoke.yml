@@ -1,0 +1,22 @@
+# Disposable PostgreSQL for container tests. Use a separate Compose project.
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: smoke-test-only
+      POSTGRES_DB: luminex_smoke
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "luminex_smoke"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  backend:
+    environment:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://postgres:smoke-test-only@postgres:5432/luminex_smoke
+      DATABASE_SSL: "false"
+      LUMINEX_SEED_ON_START: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
