@@ -98,7 +98,7 @@ docker build -f frontend/Dockerfile -t luminex-frontend:local .
 bash scripts/smoke-compose.sh
 ```
 
-Script mở Compose project riêng, chạy PostgreSQL 18, migration và seed, rồi kiểm tra Nginx, route SPA, readiness, login, phạm vi chi nhánh và logout. Kết thúc script sẽ xóa container và volume của project kiểm thử. Có thể đổi cổng bằng `SMOKE_FRONTEND_PORT` và `SMOKE_BACKEND_PORT`.
+Script mở Compose project riêng, chạy PostgreSQL 18, migration và seed, rồi kiểm tra Nginx, route SPA, readiness, login, quyền chi nhánh, logout, mở ca, thu tiền mặt, chốt ca và phục hồi sau lỗi PostgreSQL. Kết thúc script sẽ xóa container và volume của project kiểm thử. Có thể đổi cổng bằng `SMOKE_FRONTEND_PORT` và `SMOKE_BACKEND_PORT`.
 
 ### Cách 3 · Phát triển với npm
 

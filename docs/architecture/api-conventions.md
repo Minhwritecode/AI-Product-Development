@@ -121,3 +121,12 @@ Migration giữ nguyên chứng từ và ledger đã ghi. Số dư cũ đủ că
 đổi. Nếu đơn vị số dư không khớp với lịch sử biến động, số dư được đánh dấu
 `reconciliationRequired` và lệnh nhập, xuất hoặc nhận tại dòng đó trả 409.
 Đối soát bằng kiểm kê và chứng từ trước khi khôi phục quyền ghi.
+
+## Mở ca và chốt thu tiền mặt
+
+`POST /api/v1/shifts/:shiftId/open` mở ca đã lên lịch trong khoảng giờ hiện
+hành. Lệnh yêu cầu quyền `shift:write` tại chi nhánh, tạo audit khi chuyển ca
+sang `OPEN` và trả trạng thái hiện tại khi gọi lại. Khi chỉ có một ca đang
+mở trong khung giờ hiện tại, bill và thanh toán mới gắn ID ca đó. Chốt thu
+ngân sử dụng ngày nghiệp vụ theo timezone của chi nhánh. Thu ngân chốt khi
+khớp tiền thực đếm. Chênh lệch cần quản lý và lý do xử lý.

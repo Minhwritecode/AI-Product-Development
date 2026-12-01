@@ -187,6 +187,10 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
     return mapStaff(result.rows[0]);
   }
 
+  async function lockShiftSchedule(executor: Executor, branchId: string) {
+    await executor.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['shift-schedule:' + branchId]);
+  }
+
   async function getShift(executor: Executor, id: string) {
     const result = await executor.query<{ id: string; branch_id: string; label: string; starts_at: string; ends_at: string; status: Shift['status'] }>('SELECT id, branch_id, label, starts_at, ends_at, status FROM shifts WHERE id = $1', [id]);
     assert(result.rowCount, 'NOT_FOUND', 'Shift not found', 404);
@@ -241,6 +245,7 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
       assertPermission(actor, 'shift:write', input.branchId); assert(new Date(input.startsAt).getTime() < new Date(input.endsAt).getTime(), 'VALIDATION_ERROR', 'Shift must end after it starts');
 
       return transaction(async (client) => {
+        await lockShiftSchedule(client, input.branchId);
         const overlap = await client.query('SELECT 1 FROM shifts WHERE branch_id = $1 AND status <> \'CANCELLED\' AND starts_at < $3 AND ends_at > $2 LIMIT 1', [input.branchId, input.startsAt, input.endsAt]);
         assert(!overlap.rowCount, 'CONFLICT', 'Shift overlaps an existing shift', 409);
         const id = `shift_${randomUUID().slice(0, 8)}`;
@@ -250,6 +255,33 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
         const row = result.rows[0];
 
  return { id: row.id, branchId: row.branch_id, label: row.label, startsAt: row.starts_at, endsAt: row.ends_at, status: row.status, assignments: [] };
+      });
+    },
+    async openShift(actor, shiftId, requestId) {
+      return transaction(async (client) => {
+        const shift = await getShift(client, shiftId);
+        assertPermission(actor, 'shift:write', shift.branch_id);
+        await lockShiftSchedule(client, shift.branch_id);
+
+        const opened = await client.query(
+          `UPDATE shifts SET status = 'OPEN'
+           WHERE id = $1 AND status = 'PLANNED' AND starts_at <= now() AND ends_at > now()
+             AND NOT EXISTS (
+               SELECT 1 FROM shifts existing
+               WHERE existing.branch_id = $2 AND existing.id <> $1 AND existing.status = 'OPEN'
+                 AND existing.starts_at <= now() AND existing.ends_at > now()
+             ) RETURNING id`,
+          [shiftId, shift.branch_id]
+        );
+
+        if (opened.rowCount) {
+          await audit(client, actor, requestId, 'SHIFT_OPENED', 'SHIFT', shiftId, shift.branch_id);
+        } else {
+          const current = await getShift(client, shiftId);
+          assert(current.status === 'OPEN', 'CONFLICT', 'Chỉ mở được ca đã lên lịch trong khung giờ hiện tại và khi không có ca trùng', 409);
+        }
+
+        return { id: shiftId, status: 'OPEN' };
       });
     },
     async assignShift(actor, shiftId, input: CreateAssignmentInput, requestId) {

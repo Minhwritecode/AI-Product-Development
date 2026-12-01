@@ -77,3 +77,45 @@
 - [ ] Thiết bị iOS/Android: mở QR, task deep link, logout, mất mạng, retry và push thật.
 - [ ] Staging: smoke sau migration, phục hồi backup, thử timeout và lỗi DB, ghi nhận kết quả.
 - [ ] Xác nhận tài khoản test gateway/thiết bị và chính sách thu ngân cho từng branch.
+
+## Nghiệm thu thu tiền mặt theo chi nhánh
+
+**Diễn tập cô lập.** Build hai image từ repository và chạy
+`bash scripts/smoke-compose.sh`. Bộ kiểm thử dùng dữ liệu mẫu, tự mở ca,
+gửi món, phục vụ, duyệt giảm giá, thu tiền mặt, mở biên nhận và chốt ca theo
+ngày của chi nhánh. Bộ kiểm thử so sánh bản phục hồi với database gốc và
+quan sát `/ready` khi dừng rồi khởi động lại PostgreSQL.
+
+**Trước khi chạy trên staging**, điền và xác nhận các thông số với người
+phụ trách vận hành và tài chính của từng chi nhánh. Giữ các bước trong
+môi trường staging với tài khoản đúng vai trò và chứng từ thử nghiệm.
+
+| Cần chốt | Ghi nhận |
+| --- | --- |
+| Chi nhánh, timezone, giờ ca | Branch ID, timezone IANA, giờ mở/đóng và tài khoản được mở ca |
+| Thuế, phí phục vụ, giảm giá | Giá trị đã duyệt, phạm vi món áp dụng, hạn mức của thu ngân, người duyệt và ngày hiệu lực |
+| Quyền thu và chốt ca | Thu ngân thử chốt khi khớp. Quản lý duyệt chênh lệch và ghi lý do |
+| Sự cố và phục hồi | Người trực nhận cảnh báo, mục tiêu phục hồi, mã snapshot đã diễn tập, kết quả restore |
+| Ký nghiệm thu | Commit hoặc image digest, Branch ID, ID ca, ID bill/biên nhận và người xác nhận |
+
+1. Tạo ca rồi mở ca từ trang Nhân sự và ca làm bằng tài khoản có quyền.
+2. Gửi và phục vụ một lượt món. Kiểm tra bill, chính sách đã lưu trong bill,
+   quyền duyệt giảm giá và biên nhận.
+3. Ghi nhận tiền mặt, gửi lại cùng idempotency key. Đối chiếu số giao dịch
+   và số tiền nhận, thử chốt khi còn bill chưa thu, rồi thử chốt với chênh lệch.
+4. Diễn tập phục hồi vào database staging riêng từ snapshot. So khớp bill,
+   payment, receipt và kỳ đã chốt. Dừng ghi trước khi chuyển kết nối hoặc
+   rollback image. Khi triển khai migration chuẩn hóa tồn, kiểm tra các dòng
+   `reconciliation_required` và các kho chưa xác định chủ sở hữu.
+5. Ghi thời điểm hoàn tất, chứng từ dùng để đối chiếu và người nhận cảnh báo.
+   Lưu cấu hình được phê duyệt trong hệ thống quản lý cấu hình của môi trường.
+
+Kịch bản mặc định của smoke test chỉ dùng chính sách mẫu để kiểm tra công
+thức. Cấu hình thuế theo nhóm mặt hàng để nghiệm thu nhà hàng thực tế phải
+được xác nhận trong phạm vi bill hỗ trợ.
+
+**Rollback sau migration 016.** Backend trước bản chuẩn hóa tồn có thể ghi lại
+số liệu theo đơn vị cũ. Khi cần quay về image đó, dừng ghi và dùng snapshot
+trước migration hoặc triển khai bản sửa tiến tương thích. Ghi lại giao dịch
+phát sinh sau snapshot để đối chiếu với phiếu và sổ thu tiền trước khi chuyển
+traffic. Giữ snapshot gốc và bản mới đến khi có ký nghiệm thu.

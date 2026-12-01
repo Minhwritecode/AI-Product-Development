@@ -6,15 +6,23 @@ export DATABASE_URL=postgresql://postgres:smoke-test-only@postgres:5432/luminex_
 export JWT_SECRET=luminex-isolated-docker-smoke-test-secret
 export DOCKER_VITE_API_BASE_URL=/api
 export VITE_PUBLIC_WEB_ORIGIN=
+export REDIS_URL=
+export PAYMENT_GATEWAY_SECRET=
+export STATION_NOTIFICATION_URL=
+export STATION_NOTIFICATION_TOKEN=
+export STATION_NOTIFICATION_INCLUDE_DEVICES=false
 export FRONTEND_BIND_ADDRESS=127.0.0.1
 export FRONTEND_PORT=${SMOKE_FRONTEND_PORT:-13000}
 export BACKEND_PORT=${SMOKE_BACKEND_PORT:-15000}
 
 compose=(docker compose --env-file /dev/null -p "luminex-smoke-$$" -f docker-compose.yml -f docker-compose.smoke.yml)
+evidence="$(mktemp -d)"
 cleanup() {
   local result=$?
   if [[ $result != 0 ]]; then "${compose[@]}" logs --no-color || true; fi
   "${compose[@]}" down --volumes --remove-orphans
+  rm -f "$evidence/cash.dump" "$evidence/original.txt" "$evidence/restored.txt"
+  rmdir "$evidence"
 }
 trap cleanup EXIT
 
@@ -25,6 +33,9 @@ SELECT 'smoke_cashier', 'cashier@luminex.local', 'Thu Hà', password_hash
 FROM users WHERE id = 'usr_owner';
 INSERT INTO user_roles (user_id, role_code) VALUES ('smoke_cashier', 'CASHIER');
 INSERT INTO branch_memberships (user_id, branch_id) VALUES ('smoke_cashier', 'branch_central');
+INSERT INTO menu_categories (id, restaurant_id, name) VALUES ('smoke_cash_menu', 'rest_luminex', 'Menu test tiền mặt');
+INSERT INTO menu_items (id, restaurant_id, category_id, name, price, status, station_code)
+VALUES ('smoke_cash_item', 'rest_luminex', 'smoke_cash_menu', 'Món kiểm thử', 100000, 'PUBLISHED', 'KITCHEN');
 SQL
 
 node --input-type=module <<'JS'
@@ -65,3 +76,41 @@ await json(`${web}/api/v1/branches/branch_central/floor`, { headers: cashierHead
 await json(`${web}/api/v1/branches/branch_outside/setup`, { headers: cashierHeaders }, 403);
 console.log('Smoke passed: frontend, proxy, PostgreSQL readiness, login, branch scope, logout and token revocation.');
 JS
+
+
+node scripts/cash-pilot-smoke.mjs
+
+"${compose[@]}" exec -T postgres pg_dump -U postgres -Fc --no-owner --no-acl luminex_smoke > "$evidence/cash.dump"
+"${compose[@]}" exec -T postgres createdb -U postgres luminex_cash_restore
+"${compose[@]}" exec -T postgres pg_restore -U postgres --no-owner --no-acl --exit-on-error \
+  -d luminex_cash_restore < "$evidence/cash.dump"
+
+capture_cash_evidence() {
+  "${compose[@]}" exec -T postgres psql -U postgres -d "$1" -At -v ON_ERROR_STOP=1 <<'SQL'
+SELECT json_build_object(
+  'paid', (SELECT count(*) FROM bills WHERE status='PAID'),
+  'cash', (SELECT sum(amount) FROM payments WHERE method='CASH' AND status='SUCCEEDED'),
+  'receipts', (SELECT count(*) FROM bill_receipts),
+  'closes', (SELECT json_agg(snapshot ORDER BY business_date, scope) FROM billing_day_closes),
+  'ledger', (SELECT count(*) FROM inventory_ledger),
+  'audit', (SELECT count(*) FROM audit_logs)
+);
+SQL
+}
+capture_cash_evidence luminex_smoke > "$evidence/original.txt"
+capture_cash_evidence luminex_cash_restore > "$evidence/restored.txt"
+diff "$evidence/original.txt" "$evidence/restored.txt"
+
+backend="http://127.0.0.1:$BACKEND_PORT"
+"${compose[@]}" stop postgres
+curl -fsS "$backend/health" > /dev/null
+test "$(curl --max-time 8 -sS -o /dev/null -w '%{http_code}' "$backend/ready")" = 503
+"${compose[@]}" start postgres
+for attempt in {1..20}; do
+  if curl --max-time 6 -fsS "$backend/ready" > /dev/null 2>&1; then break; fi
+  sleep 1
+done
+curl -fsS "$backend/ready" > /dev/null
+capture_cash_evidence luminex_smoke > "$evidence/restored.txt"
+diff "$evidence/original.txt" "$evidence/restored.txt"
+echo 'Cash pilot recovery passed: restore matches cash, bill, receipt, close, audit and inventory; readiness recovers after PostgreSQL restart.'

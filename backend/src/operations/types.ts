@@ -237,6 +237,7 @@ export type OperationsRepository = {
   getStaffWorkspace(actor: Actor, branchId: string): Promise<StaffWorkspace>;
   createStaff(actor: Actor, input: CreateStaffInput, requestId: string): Promise<StaffProfile>;
   createShift(actor: Actor, input: CreateShiftInput, requestId: string): Promise<Shift>;
+  openShift(actor: Actor, shiftId: string, requestId: string): Promise<Pick<Shift, 'id' | 'status'>>;
   assignShift(actor: Actor, shiftId: string, input: CreateAssignmentInput, requestId: string): Promise<ShiftAssignment>;
   createTask(actor: Actor, input: CreateTaskInput, requestId: string): Promise<OperationalTask>;
   commandTask(actor: Actor, taskId: string, command: 'claim' | 'route' | 'resolve' | 'escalate' | 'handover', input: TaskCommandInput, requestId: string): Promise<OperationalTask>;

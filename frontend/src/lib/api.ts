@@ -254,6 +254,9 @@ export function createApiClient(baseUrl: string, onUnauthorized?: (token: string
     createTask: (token: string, input: { branchId: string; title: string; sourceType: string; priority?: string }) => request<OperationalTask>('/v1/operational-tasks', { method: 'POST', body: JSON.stringify(input) }, token),
     createStaff: (token: string, input: { branchId: string; displayName: string; email: string; roleCodes: string[]; stationAssignments?: { roleCode: string; stationCode: string }[] }) => request<StaffProfile>('/v1/staff', { method: 'POST', body: JSON.stringify(input) }, token),
     createShift: (token: string, input: { branchId: string; label: string; startsAt: string; endsAt: string }) => request<Shift>(`/v1/shifts`, { method: 'POST', body: JSON.stringify(input) }, token),
+    openShift: (token: string, shiftId: string) => request<Pick<Shift, 'id' | 'status'>>(
+      `/v1/shifts/${encodeURIComponent(shiftId)}/open`, { method: 'POST' }, token
+    ),
     assignShift: (token: string, shiftId: string, input: { staffId: string; roleCode: string; stationCode?: string }) => request<Shift['assignments'][number]>(`/v1/shifts/${shiftId}/assignments`, { method: 'POST', body: JSON.stringify(input) }, token),
     createArea: (token: string, branchId: string, input: { name: string; sortOrder?: number }) => request<Area>(`/v1/branches/${branchId}/areas`, { method: 'POST', body: JSON.stringify(input) }, token),
     createTable: (token: string, areaId: string, input: { label: string; capacity: number; accessibilityTags?: string[] }) => request<RestaurantTable>(`/v1/areas/${areaId}/tables`, { method: 'POST', body: JSON.stringify(input) }, token),
