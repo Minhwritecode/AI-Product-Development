@@ -78,7 +78,7 @@ export function registerPlatformRoutes(app: FastifyInstance, repository: Platfor
     const sessionId = `sess_${randomUUID()}`;
     const token = await app.jwt.sign({ sub: user.id, sid: sessionId });
 
-    return reply.send(envelope({ token, user }, request.id));
+    return reply.header('Cache-Control', 'no-store').send(envelope({ token, user }, request.id));
   });
 
   app.post('/api/v1/auth/logout', { preHandler: authenticate }, async (request) => {
@@ -90,8 +90,8 @@ export function registerPlatformRoutes(app: FastifyInstance, repository: Platfor
     return envelope({ revoked: true }, request.id);
   });
 
-  app.get('/api/v1/auth/me', { preHandler: authenticate }, async (request) => {
-    return envelope({ user: actor(request), sessionId: request.sessionId }, request.id);
+  app.get('/api/v1/auth/me', { preHandler: authenticate }, async (request, reply) => {
+    return reply.header('Cache-Control', 'no-store').send(envelope({ user: actor(request), sessionId: request.sessionId }, request.id));
   });
 
   app.get('/api/v1/setup/overview', { preHandler: authenticate }, async (request) => {

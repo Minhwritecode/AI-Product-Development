@@ -12,3 +12,5 @@ coverage/
 postgres-data/
 redis-data/
 tmp/
+
+*.tsbuildinfo

@@ -2,12 +2,18 @@ name: CI
 
 on:
   push:
+    branches: ["**"]
+    tags: ["v*"]
   pull_request:
     branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:18
@@ -27,6 +33,8 @@ jobs:
       DATABASE_SSL: "false"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -64,3 +72,79 @@ jobs:
                 (SELECT count(*) FROM payments)" > "$RUNNER_TEMP/${dsn##*/}.counts"
           done
           diff "$RUNNER_TEMP/luminex_station_ci.counts" "$RUNNER_TEMP/luminex_restore_ci.counts"
+
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build both images from the workspace lockfile
+        run: |
+          docker build --pull -f backend/Dockerfile -t luminex-backend:local .
+          docker build --pull -f frontend/Dockerfile -t luminex-frontend:local .
+      - name: Verify the images with disposable PostgreSQL
+        run: bash scripts/smoke-compose.sh
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [validate, containers]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate the version and build publishable images
+        shell: bash
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
+            echo "Expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-{alpha,beta,rc}.N" >&2
+            exit 1
+          fi
+          namespace="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          for component in backend frontend; do
+            docker build --pull -f "$component/Dockerfile" -t "luminex-$component:local" \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.version=$RELEASE_TAG" .
+            docker tag "luminex-$component:local" "$namespace/luminex-$component:$RELEASE_TAG"
+          done
+      - name: Smoke-test the images being published
+        run: bash scripts/smoke-compose.sh
+      - name: Push Docker images and record registry digests
+        shell: bash
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          namespace="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          {
+            if [[ "$RELEASE_TAG" == *-* ]]; then
+              echo 'Prerelease for staging and acceptance testing.'
+              echo
+            fi
+            echo '## Docker images'
+            echo
+            for component in backend frontend; do
+              image="$namespace/luminex-$component:$RELEASE_TAG"
+              docker push "$image" >&2
+              digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" | awk -v prefix="${image%:*}@" 'index($0,prefix)==1 {print; exit}')"
+              test -n "$digest"
+              printf -- '- `%s`\n' "$digest"
+            done
+          } > "$RUNNER_TEMP/release-images.md"
+      - name: Publish the release
+        shell: bash
+        run: |
+          flags=()
+          if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease --latest=false); fi
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --verify-tag --title "Luminex $RELEASE_TAG" \
+              --generate-notes --notes-file "$RUNNER_TEMP/release-images.md" "${flags[@]}"
+          fi

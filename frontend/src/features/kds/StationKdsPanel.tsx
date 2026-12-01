@@ -227,7 +227,7 @@ export function StationKdsPanel({ roles, ...props }: Props & { roles: string[] }
   const [station, setStation] = useState<StationCode>(stations[0] ?? 'KITCHEN');
 
   return <section className="operations-view kds-view" aria-labelledby="kds-title">
-    <header className="workspace-heading"><h1 id="kds-title">Bếp và quầy bar</h1>
+    <header className="workspace-heading"><h1 id="kds-title">{stations.length > 1 ? 'Bếp và quầy bar' : stationNames[station]}</h1>
       {stations.length > 1 && <div className="button-row" aria-label="Chọn trạm">
         {stations.map((item) => <button key={item} className="button button-secondary" aria-pressed={station === item}
           onClick={() => setStation(item)}>{stationNames[item]}</button>)}

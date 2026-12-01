@@ -50,7 +50,7 @@ export type RestaurantTable = {
 
 export type SetupOverview = { restaurant: Restaurant; branches: Branch[] };
 
-export type SessionUser = { id: string; email: string; displayName: string; roles: string[]; branchIds: string[] };
+export type SessionUser = { id: string; email: string; displayName: string; roles: string[]; permissions: string[]; branchIds: string[]; restaurantIds: string[] };
 
 export type LoginData = { token: string; user: SessionUser };
 
@@ -143,7 +143,7 @@ export class ApiRequestError extends Error {
   constructor(message: string, public readonly status: number) { super(message); }
 }
 
-export function createApiClient(baseUrl: string) {
+export function createApiClient(baseUrl: string, onUnauthorized?: (token: string) => void) {
   const root = baseUrl.replace(/\/$/, '');
 
   async function request<T>(path: string, options: RequestInit = {}, token?: string): Promise<T> {
@@ -162,6 +162,8 @@ export function createApiClient(baseUrl: string) {
       ...options,
       headers
     });
+
+    if (response.status === 401 && token && path !== '/v1/auth/logout') onUnauthorized?.(token);
 
     // SAFETY: The backend contract always returns an ApiEnvelope JSON response, including errors.
     const envelope = (await response.json()) as ApiEnvelope<T>;

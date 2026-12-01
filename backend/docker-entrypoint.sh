@@ -1,10 +1,15 @@
 #!/bin/sh
 set -eu
 
-npm run db:migrate
-
-if [ "${LUMINEX_SEED_ON_START:-false}" = "true" ]; then
-  npm run db:seed
+if [ "${LUMINEX_SEED_ON_START:-false}" = "true" ] && [ "${NODE_ENV:-production}" = "production" ]; then
+  echo "Demo seed is disabled in production" >&2
+  exit 1
 fi
 
-exec npm run start
+node dist/db/migrate.js
+
+if [ "${LUMINEX_SEED_ON_START:-false}" = "true" ]; then
+  node dist/db/seed.js
+fi
+
+exec node dist/server.js
