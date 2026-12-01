@@ -8,14 +8,14 @@ export function buildDashboardReport(workspaces: BohWorkspace[], filters: Dashbo
   const scoped = workspaces.flatMap((workspace) => workspace.stockBalances.filter((balance) => balance.locationKind === 'BRANCH' && (!balance.branchId || branchIds.includes(balance.branchId))));
   const ledgers = workspaces.flatMap((workspace) => workspace.ledger.filter((entry) => scoped.some((balance) => balance.locationId === entry.locationId && balance.ingredientId === entry.ingredientId)));
   const ledgerByKey = new Map<string, number>();
-  ledgers.forEach((entry) => ledgerByKey.set(`${entry.locationId}:${entry.ingredientId}`, (ledgerByKey.get(`${entry.locationId}:${entry.ingredientId}`) ?? 0) + entry.quantityDelta));
-  const lowStock: DashboardLowStock[] = scoped.flatMap((balance) => balance.quantity <= (balance.reorderPoint ?? 0) ? [{ locationId: balance.locationId, ingredientId: balance.ingredientId, quantity: balance.quantity, reorderPoint: balance.reorderPoint ?? 0, unit: balance.unit, status: balance.quantity <= 0 ? 'OUT' as const : 'LOW' as const }] : []);
+  ledgers.forEach((entry) => ledgerByKey.set(`${entry.locationId}:${entry.ingredientId}:${entry.unit}`, (ledgerByKey.get(`${entry.locationId}:${entry.ingredientId}:${entry.unit}`) ?? 0) + entry.quantityDelta));
+  const lowStock: DashboardLowStock[] = scoped.flatMap((balance) => !balance.reconciliationRequired && balance.quantity <= (balance.reorderPoint ?? 0) ? [{ locationId: balance.locationId, ingredientId: balance.ingredientId, quantity: balance.quantity, reorderPoint: balance.reorderPoint ?? 0, unit: balance.unit, status: balance.quantity <= 0 ? 'OUT' as const : 'LOW' as const }] : []);
 
   const discrepancies: DashboardDiscrepancy[] = scoped.map((balance) => {
-    const ledgerQuantity = ledgerByKey.get(`${balance.locationId}:${balance.ingredientId}`) ?? 0;
+    const ledgerQuantity = ledgerByKey.get(`${balance.locationId}:${balance.ingredientId}:${balance.unit}`) ?? 0;
     const varianceQuantity = Number((balance.quantity - ledgerQuantity).toFixed(6));
 
-    return { locationId: balance.locationId, ingredientId: balance.ingredientId, projectedQuantity: balance.quantity, ledgerQuantity, varianceQuantity, unit: balance.unit, status: varianceQuantity === 0 ? 'MATCHED' : 'MISMATCH' };
+    return { locationId: balance.locationId, ingredientId: balance.ingredientId, projectedQuantity: balance.quantity, ledgerQuantity, varianceQuantity, unit: balance.unit, status: varianceQuantity === 0 && !balance.reconciliationRequired ? 'MATCHED' : 'MISMATCH' };
   });
 
   const allWastage = workspaces.flatMap((workspace) => workspace.wastage);
@@ -51,7 +51,7 @@ export function buildDashboardReport(workspaces: BohWorkspace[], filters: Dashbo
   const branchSummaries: DashboardBranchSummary[] = branchIds.map((branchId) => {
     const branchBalances = scoped.filter((balance) => balance.branchId === branchId);
     const branchWorkspaces = workspaces.filter((workspace) => workspace.purchaseOrders.some((order) => order.branchId === branchId) || workspace.dailyCounts.some((count) => count.branchId === branchId) || workspace.wastage.some((record) => record.branchId === branchId) || branchBalances.some((balance) => balance.branchId === branchId));
-    const branchLowStock = branchBalances.filter((balance) => balance.quantity <= (balance.reorderPoint ?? 0)).length;
+    const branchLowStock = branchBalances.filter((balance) => !balance.reconciliationRequired && balance.quantity <= (balance.reorderPoint ?? 0)).length;
     const branchOrders = branchWorkspaces.flatMap((workspace) => workspace.purchaseOrders).filter((order) => order.branchId === branchId);
     const branchRequests = branchWorkspaces.flatMap((workspace) => workspace.stockRequests).filter((request) => request.toLocationId.includes(branchId));
     const branchTheory = branchWorkspaces.flatMap((workspace) => workspace.dailyCounts).filter((count) => count.branchId === branchId).reduce((count, item) => count + item.lines.filter((line) => line.theoreticalSoldStatus !== 'AVAILABLE').length, 0);

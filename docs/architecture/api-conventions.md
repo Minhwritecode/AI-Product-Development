@@ -90,3 +90,43 @@ gửi số thẻ, thông tin chủ thẻ hoặc dữ liệu cá nhân trong webh
 
 Đây là hợp đồng dành cho gateway do đơn vị vận hành kết nối. Máy thanh toán,
 quy trình settlement và việc lưu biên nhận pháp lý phụ thuộc cấu hình triển khai.
+
+## Quyền vận hành theo chi nhánh
+
+`POST /api/v1/branches/:branchId/memberships/:userId/set-roles` thay toàn bộ vai trò
+của một thành viên đã được cấp chi nhánh bằng `{ "roles": ["CASHIER"] }`. Owner
+hoặc Admin của chi nhánh được gọi lệnh, thay đổi có audit. Mảng rỗng thu hồi
+vai trò của người dùng tại chi nhánh ngay cả khi JWT vẫn còn hiệu lực. Quyền
+Owner toàn nhà hàng được quản lý riêng. Membership cũ giữ quyền đã cấp từ
+`user_roles` đến khi cấu hình vai trò riêng cho chi nhánh đó.
+
+`GET /api/v1/auth/me` trả thêm `branchAccess` gồm vai trò và quyền thao tác theo
+từng chi nhánh. Backend kiểm tra quyền dựa vào chi nhánh của tài nguyên trước
+khi xử lý lệnh hoặc trả kết quả retry. Mua hàng tạo và gửi PO. Kho xác nhận
+receipt, duyệt và xuất transfer. Quản lý chi nhánh gửi và nhận transfer, ghi
+kiểm kê và hao hụt. Kho cũ có nhiều nhà hàng cùng sử dụng cần được đối soát và
+gán lại chủ sở hữu trước khi xuất hoặc nhập hàng.
+
+## Đơn vị tồn kho và nhận hàng
+
+PO giữ số lượng theo đơn vị đặt với nhà cung cấp. Kho có thể xác nhận bằng
+đơn vị mua, đơn vị tồn hoặc một đơn vị cùng chiều đo trong danh mục. API quy
+đổi phần đạt, hỏng và từ chối trước khi so với số lượng còn lại trên PO. Chỉ
+phần đạt tạo biến động tồn. Phiếu đã xuất chờ chi nhánh xác nhận nhận hàng.
+Mỗi lần xuất hoặc nhận ghi số dư và biến động bằng đơn vị tồn trong cùng
+transaction. Kiểm kê và hao hụt lưu số lượng theo đơn vị tồn. Giá chuẩn của
+nguyên liệu là giá trên đơn vị mua và được chụp lại khi ghi hao hụt.
+
+Migration giữ nguyên chứng từ và ledger đã ghi. Số dư cũ đủ căn cứ được quy
+đổi. Nếu đơn vị số dư không khớp với lịch sử biến động, số dư được đánh dấu
+`reconciliationRequired` và lệnh nhập, xuất hoặc nhận tại dòng đó trả 409.
+Đối soát bằng kiểm kê và chứng từ trước khi khôi phục quyền ghi.
+
+## Mở ca và chốt thu tiền mặt
+
+`POST /api/v1/shifts/:shiftId/open` mở ca đã lên lịch trong khoảng giờ hiện
+hành. Lệnh yêu cầu quyền `shift:write` tại chi nhánh, tạo audit khi chuyển ca
+sang `OPEN` và trả trạng thái hiện tại khi gọi lại. Khi chỉ có một ca đang
+mở trong khung giờ hiện tại, bill và thanh toán mới gắn ID ca đó. Chốt thu
+ngân sử dụng ngày nghiệp vụ theo timezone của chi nhánh. Thu ngân chốt khi
+khớp tiền thực đếm. Chênh lệch cần quản lý và lý do xử lý.

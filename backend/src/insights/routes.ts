@@ -1,7 +1,7 @@
 import type { FastifyInstance, onRequestHookHandler } from 'fastify';
 import type pg from 'pg';
 import { actor, envelope, readIdempotencyKey } from '../platform/http.js';
-import { assert, assertBranchScope } from '../platform/errors.js';
+import { assert, branchAccess } from '../platform/errors.js';
 import type { Actor } from '../platform/types.js';
 import { getOperationalReport } from './reporting.js';
 import { createPosReview } from './pos-review.js';
@@ -16,8 +16,7 @@ const filters = { type: 'object', additionalProperties: false,
   properties: { day: { type: 'string', format: 'date' }, shiftId: id } };
 
 function reportAccess(current: Actor, branchId: string) {
-  assert(current.roles.some((role) => ['OWNER','ADMIN','MANAGER'].includes(role)), 'FORBIDDEN', 'Cần quyền quản lý chi nhánh', 403);
-  assertBranchScope(current, branchId);
+  assert(branchAccess(current, branchId).roles.some((role) => ['OWNER','ADMIN','MANAGER'].includes(role)), 'FORBIDDEN', 'Cần quyền quản lý chi nhánh', 403);
 }
 
 export function registerInsightsRoutes(app: FastifyInstance, pool: pg.Pool, authenticate: onRequestHookHandler) {

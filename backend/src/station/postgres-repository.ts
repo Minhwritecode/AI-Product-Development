@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
-import { assert, assertBranchScope } from '../platform/errors.js';
+import { assert } from '../platform/errors.js';
 import { applyStationCommand, assertStationAccess, auditActions, servingCommand, servingTickets } from './service.js';
 import type { StationCode, StationRecipient, StationRepository, StationTicket, TicketStatus } from './types.js';
 
@@ -84,8 +84,7 @@ function listRecipients(db: pg.Pool | pg.PoolClient, branchId: string, stationCo
 export function createPostgresStationRepository(pool: pg.Pool): StationRepository {
   return {
     async listTickets(actor, branchId, stationCode, status) {
-      assertStationAccess(actor, stationCode);
-      assertBranchScope(actor, branchId);
+      assertStationAccess(actor, stationCode, false, branchId);
 
       const rows = await pool.query<TicketRow>(
         `SELECT * FROM ticket_snapshots
@@ -98,15 +97,13 @@ export function createPostgresStationRepository(pool: pg.Pool): StationRepositor
     },
 
     async listRecipients(actor, branchId, stationCode) {
-      assertStationAccess(actor, stationCode, true);
-      assertBranchScope(actor, branchId);
+      assertStationAccess(actor, stationCode, true, branchId);
 
       return (await listRecipients(pool, branchId, stationCode, actor.email)).rows;
     },
 
     async servingQueue(actor, branchId) {
-      assertStationAccess(actor, 'SERVING');
-      assertBranchScope(actor, branchId);
+      assertStationAccess(actor, 'SERVING', false, branchId);
 
       const rows = await pool.query<TicketRow>(
         `SELECT ticket.*, tables.label AS current_table_label FROM ticket_snapshots ticket
@@ -133,8 +130,7 @@ export function createPostgresStationRepository(pool: pg.Pool): StationRepositor
 
         const target = found.rows[0];
         assert(target, 'NOT_FOUND', 'Ticket not found', 404);
-        assertBranchScope(actor, target.branch_id);
-        assertStationAccess(actor, servingCommand(command) ? 'SERVING' : target.station_code, true);
+        assertStationAccess(actor, servingCommand(command) ? 'SERVING' : target.station_code, true, target.branch_id);
 
         await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [JSON.stringify(['station', actor.id, key])]);
         const fingerprint = JSON.stringify([ticketId, command]);

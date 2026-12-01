@@ -98,7 +98,7 @@ docker build -f frontend/Dockerfile -t luminex-frontend:local .
 bash scripts/smoke-compose.sh
 ```
 
-Script mở Compose project riêng, chạy PostgreSQL 18, migration và seed, rồi kiểm tra Nginx, route SPA, readiness, login, phạm vi chi nhánh và logout. Kết thúc script sẽ xóa container và volume của project kiểm thử. Có thể đổi cổng bằng `SMOKE_FRONTEND_PORT` và `SMOKE_BACKEND_PORT`.
+Script mở Compose project riêng, chạy PostgreSQL 18, migration và seed, rồi kiểm tra Nginx, route SPA, readiness, login, quyền chi nhánh, logout, mở ca, thu tiền mặt, chốt ca và phục hồi sau lỗi PostgreSQL. Kết thúc script sẽ xóa container và volume của project kiểm thử. Có thể đổi cổng bằng `SMOKE_FRONTEND_PORT` và `SMOKE_BACKEND_PORT`.
 
 ### Cách 3 · Phát triển với npm
 
@@ -191,7 +191,7 @@ curl -fsS 'http://localhost:3000/api/v1/guest/front-door/status?branchId=branch_
 
 Đăng nhập nhận JWT có hạn tối đa 12 giờ. Khi khôi phục phiên, client gọi `/auth/me` để đọc quyền hiện tại. API từ chối token đã thu hồi hoặc hết hạn. Nếu mất mạng lúc đăng xuất, UI khóa màn hình và giữ bước thử lại việc thu hồi. Hồ sơ nhân viên và tài khoản đăng nhập là hai thực thể riêng.
 
-**Phạm vi hiện tại.** Vai trò tài khoản và thành viên chi nhánh được lưu riêng. Mô hình cần bổ sung vai trò theo từng chi nhánh cho người kiêm nhiều vai trò và tách quyền mua hàng, nhận kho, chuyển kho ở backend trước khi triển khai phân quyền BOH theo bộ phận. [Ma trận vai trò](docs/06-foh-boh-pain-points.md#6-ma-trận-vai-trò-và-tính-năng)
+**Phạm vi chi nhánh.** Owner hoặc Admin có thể gán vai trò riêng cho thành viên đã có chi nhánh qua API. Người dùng cũ giữ quyền kế thừa đến khi được gán quyền cụ thể. Mua hàng tạo và gửi PO, kho nhận hàng và xuất transfer, quản lý chi nhánh yêu cầu và nhận transfer. Kiểm tra quyền trên môi trường pilot trước khi giao ca. [Ma trận vai trò](docs/06-foh-boh-pain-points.md#6-ma-trận-vai-trò-và-tính-năng)
 
 ## Kiểm thử và CI
 
@@ -203,7 +203,7 @@ npm run build
 git diff --check
 ```
 
-[GitHub Actions](https://github.com/Minhwritecode/AI-Product-Development/actions/workflows/ci.yml) kiểm tra workspace, migrate và seed các database rỗng, chạy test station/billing trên PostgreSQL, đối chiếu dữ liệu sau backup/restore và boot thử hai Docker image qua Compose. Test PostgreSQL tùy chọn tại local nhận `STATION_TEST_DATABASE_URL` và `BILLING_TEST_DATABASE_URL` trỏ tới hai database kiểm thử đã migrate/seed. [Chiến lược kiểm thử](docs/setup/testing-strategy.md)
+[GitHub Actions](https://github.com/Minhwritecode/AI-Product-Development/actions/workflows/ci.yml) kiểm tra workspace, migrate và seed các database rỗng, chạy test station/billing trên PostgreSQL, đối chiếu dữ liệu sau backup/restore và boot thử hai Docker image qua Compose. Test PostgreSQL tùy chọn tại local nhận `STATION_TEST_DATABASE_URL`, `BILLING_TEST_DATABASE_URL` và `ACCESS_TEST_DATABASE_URL`, mỗi biến trỏ tới một database kiểm thử đã migrate/seed. [Chiến lược kiểm thử](docs/setup/testing-strategy.md)
 
 ## Phát hành và vận hành
 
@@ -234,8 +234,8 @@ Dùng bản prerelease trên staging. Trước khi chuyển traffic, sao lưu Po
 
 | Mức | Hạng mục | Tiêu chí chốt |
 | --- | --- | --- |
-| P0 | Tách quyền theo chi nhánh và bộ phận, cô lập kho theo nhà hàng | Cùng nhân viên có hai quyền khác nhau ở hai cơ sở. Test phủ đọc/ghi ngoài phạm vi với nhà hàng, chi nhánh, kho, trạm và thu ngân. |
-| P0 | Chuẩn hóa đơn vị cho nhập, chuyển, kiểm kê và hao hụt | Các chứng từ khác đơn vị quy đổi về cùng đơn vị tồn, có ledger khớp số dư và kiểm tra retry/concurrency trên PostgreSQL. |
+| P0 | Bàn giao cấu hình quyền chi nhánh và kho | Kiểm chứng quyền trên tài khoản pilot và gán chủ sở hữu cho kho cũ chưa rõ nhà hàng. Vai trò theo chi nhánh và kiểm thử phân tách quyền mua, thu ngân, trạm, nhận hàng đã có. |
+| P0 | Đối soát dữ liệu tồn lịch sử | Nhập, chuyển, kiểm kê và hao hụt mới đã quy đổi đơn vị tồn. Dòng tồn cũ lẫn đơn vị được đánh dấu và khóa ghi cho đến khi đối soát bằng chứng từ và kiểm kê thực tế. |
 | P0 | Nghiệm thu thu tiền mặt và phục hồi staging | Đóng được ca theo timezone và vai trò đúng. Kiểm chứng snapshot, một luồng rollback đã diễn tập và cảnh báo có người tiếp nhận. |
 | P1 | Giảm dữ liệu nạp đầu phiên và thêm test UI | Đo thời gian đăng nhập, chỉ tải sơ đồ khi cần, chia bundle theo luồng, kiểm tra tự động login/logout, keyboard, mất mạng, QR trên 320px và staff tablet/desktop. |
 | P1 | Hoàn thiện FOH và quản trị tài khoản | Đổi lịch, gộp bàn, quản lý vòng đời QR, quản trị membership và thu hồi quyền có audit. |

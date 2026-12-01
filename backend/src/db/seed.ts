@@ -76,14 +76,20 @@ try {
     ('table_03', 'area_main', 'T03', 6, '["family"]'::jsonb, 'READY'),
     ('table_04', 'area_rooftop', 'R01', 4, '["outdoor"]'::jsonb, 'BLOCKED')
     ON CONFLICT DO NOTHING`);
-  await pool.query(`INSERT INTO stock_locations (id, branch_id, kind, label) VALUES
-    ('location_warehouse', NULL, 'WAREHOUSE', 'Central warehouse'),
-    ('location_branch_central', 'branch_central', 'BRANCH', 'Central branch store')
+  await pool.query(`INSERT INTO stock_locations (id, branch_id, kind, label, restaurant_id) VALUES
+    ('location_warehouse', NULL, 'WAREHOUSE', 'Central warehouse', 'rest_luminex'),
+    ('location_branch_central', 'branch_central', 'BRANCH', 'Central branch store', 'rest_luminex')
     ON CONFLICT (id) DO NOTHING`);
-  await pool.query(`INSERT INTO stock_balances (location_id, ingredient_id, quantity, unit) VALUES
-    ('location_warehouse', 'ingredient_chicken', 42, 'kg'),
-    ('location_branch_central', 'ingredient_chicken', 8, 'kg')
-    ON CONFLICT (location_id, ingredient_id) DO NOTHING`);
+  await pool.query(`WITH created AS (
+    INSERT INTO stock_balances (location_id, ingredient_id, quantity, unit) VALUES
+      ('location_warehouse', 'ingredient_chicken', 42000, 'g'),
+      ('location_branch_central', 'ingredient_chicken', 8000, 'g')
+    ON CONFLICT (location_id, ingredient_id) DO NOTHING
+    RETURNING location_id, ingredient_id, quantity, unit
+  )
+  INSERT INTO inventory_ledger (id, location_id, ingredient_id, quantity_delta, unit, event_type, source_type, source_id, actor_id)
+  SELECT 'seed_opening_' || location_id, location_id, ingredient_id, quantity, unit,
+    'OPENING_STOCK', 'FIXTURE', 'seed', 'usr_owner' FROM created`);
   await pool.query(`INSERT INTO audit_logs (action, entity_type, entity_id, request_id, reason) SELECT 'SEED', 'SYSTEM', 'platform', 'seed', 'Initial local platform fixture' WHERE NOT EXISTS (SELECT 1 FROM audit_logs WHERE action = 'SEED' AND entity_type = 'SYSTEM' AND entity_id = 'platform')`);
   await pool.query('COMMIT');
   console.log('Seeded Luminex platform fixture. Demo login: admin@luminex.local / luminex-demo');

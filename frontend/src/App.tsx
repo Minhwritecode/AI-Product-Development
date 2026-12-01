@@ -1,7 +1,7 @@
 import { DevicePushSettings } from './mobile/DevicePushSettings';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { LuminexLogo } from './components/LuminexLogo';
-import { ApiRequestError, type Area, type Branch, type RestaurantTable, type SessionUser, type SetupOverview } from './lib/api';
+import { ApiRequestError, type Area, type Branch, type BranchAccess, type RestaurantTable, type SessionUser, type SetupOverview } from './lib/api';
 
 import { StaffLogin } from './features/StaffLogin';
 import { InsightsPanel } from './features/insights/InsightsPanel';
@@ -65,7 +65,7 @@ function AreaCard({ area, onAddTable }: { area: Area; onAddTable?: (area: Area) 
  return <article className="area-card"><div className="area-heading"><div><h3>{area.name}</h3></div>{onAddTable && <button className="icon-button" onClick={() => onAddTable(area)} aria-label={`Thêm bàn vào ${area.name}`}><Icon name="plus" /></button>}</div><div className="area-meta"><span><i className="status-dot status-ready" />{ready}/{area.tables.length} bàn sẵn sàng</span><span>{area.tables.reduce((total, table) => total + table.capacity, 0)} chỗ</span></div><div className="table-list">{area.tables.map((table) => <TableChip key={table.id} table={table} />)}{area.tables.length === 0 && <span className="empty-inline">Chưa có bàn · thêm bàn đầu tiên</span>}</div></article>; }
 
 function Sidebar({ view, onView, onLogout, allowed }: {
-  view: View; onView: (view: View) => void; onLogout: () => void; allowed: View[];
+  view: View | undefined; onView: (view: View) => void; onLogout: () => void; allowed: View[];
 }) {
   return <aside className="sidebar">
     <div className="sidebar-top"><LuminexLogo size={32} variant="lockup" className="brand-lockup" />
@@ -93,14 +93,14 @@ const managementRoles = ['OWNER', 'ADMIN', 'MANAGER'];
 
 const roleLabels = new Map([
   ['OWNER', 'Chủ nhà hàng'], ['ADMIN', 'Quản trị viên'], ['MANAGER', 'Quản lý'], ['HOST', 'Lễ tân'],
-  ['SERVER', 'Phục vụ'], ['KITCHEN', 'Bếp'], ['BAR', 'Quầy bar'], ['CASHIER', 'Thu ngân']
+  ['SERVER', 'Phục vụ'], ['KITCHEN', 'Bếp'], ['BAR', 'Quầy bar'], ['CASHIER', 'Thu ngân'], ['PURCHASING', 'Mua hàng'], ['WAREHOUSE', 'Kho']
 ]);
 
-function hasPermission(user: SessionUser, permission: string) {
+function hasPermission(user: BranchAccess, permission: string) {
   return user.permissions.includes('*') || user.permissions.includes(permission);
 }
 
-function allowedViews(user: SessionUser): View[] {
+function allowedViews(user: BranchAccess, canManageCatalogue: boolean): View[] {
   const managesBranch = user.roles.some((role) => managementRoles.includes(role));
   const has = (permission: string) => hasPermission(user, permission);
   const canReadQueue = has('queue:read');
@@ -112,8 +112,8 @@ function allowedViews(user: SessionUser): View[] {
     kds: managesBranch ? canReadQueue && has('queue:write') : user.roles.some((role) => role === 'KITCHEN' || role === 'BAR'),
     serving: managesBranch ? canReadQueue && has('queue:write') : user.roles.includes('SERVER'),
     billing: managesBranch || user.roles.includes('CASHIER'),
-    boh: has('master-data:write'),
-    master: has('master-data:write'),
+    boh: has('boh:read'),
+    master: canManageCatalogue,
     dashboard: has('dashboard:read'),
     insights: managesBranch,
     setup: has('area:write') || has('table:write'),
@@ -326,13 +326,14 @@ function App() {
 
   if (!token || !user) return <StaffLogin message={authMessage} onLogin={startSession} />;
 
-  const allowed = allowedViews(user);
-  const activeView = view && allowed.includes(view) ? view : allowed[0];
-
-  if (!overview || !branch || !activeView) return <SessionScreen title="Chưa có quyền làm việc"
-    detail={branch ? 'Tài khoản chưa có màn hình vận hành phù hợp. Liên hệ quản lý chi nhánh.' : 'Tài khoản chưa được cấp chi nhánh. Liên hệ quản lý để kiểm tra phân quyền.'}>
+  if (!overview || !branch) return <SessionScreen title="Chưa có quyền làm việc"
+    detail="Tài khoản chưa được cấp chi nhánh. Liên hệ quản lý để kiểm tra phân quyền.">
     <button className="button button-secondary" onClick={() => void logout()}>Đăng xuất</button>
   </SessionScreen>;
+
+  const access = user.branchAccess ? user.branchAccess[branch.id] ?? { roles: [], permissions: [] } : user;
+  const allowed = allowedViews(access, access.roles.length > 0 && hasPermission(user, 'master-data:write'));
+  const activeView = view && allowed.includes(view) ? view : allowed[0];
 
   function selectView(next: View) {
     setView(next);
@@ -347,7 +348,7 @@ function App() {
       <header className="topbar">
         <div className="workspace-identity">
           <strong className="workspace-name">{user.displayName}</strong>
-          <span>{user.roles.map((role) => roleLabels.get(role) ?? role).join(' · ')}</span>
+          <span>{access.roles.map((role) => roleLabels.get(role) ?? role).join(' · ')}</span>
         </div>
         <label className="branch-select"><span>Chi nhánh</span><select aria-label="Chi nhánh" value={branch.id} onChange={(event) => {
           setSelectedBranchId(event.target.value); setError(''); setNotice(''); setModal(null);
@@ -356,25 +357,26 @@ function App() {
       {notice && <div className="notice" role="status"><Icon name="check" />{notice}<button onClick={() => setNotice('')} aria-label="Đóng thông báo">×</button></div>}
       {error && <div className="notice notice-error" role="alert"><Icon name="alert" />{error}<button onClick={() => setError('')} aria-label="Đóng lỗi">×</button></div>}
       <div key={branch.id}>
-        {user.roles.some((role) => role === 'SERVER' || role === 'MANAGER') &&
+        {!activeView && <p role="status">Bạn chưa có quyền thao tác tại chi nhánh này. Chọn chi nhánh khác hoặc liên hệ quản lý.</p>}
+        {access.roles.some((role) => role === 'SERVER' || role === 'MANAGER') &&
           <DevicePushSettings api={api} auth={token} branchId={branch.id} />}
         {activeView === 'foh' && <FohQueuePanel api={api} token={token} branchId={branch.id} onError={setError} />}
         {activeView === 'floor' && <FloorPanel api={api} token={token} branchId={branch.id} />}
-        {activeView === 'kds' && <StationKdsPanel api={api} token={token} branchId={branch.id} roles={user.roles} />}
+        {activeView === 'kds' && <StationKdsPanel api={api} token={token} branchId={branch.id} roles={access.roles} />}
         {activeView === 'serving' && <ServingPanel api={api} token={token} branchId={branch.id} />}
-        {activeView === 'billing' && <BillingPanel api={api} token={token} branchId={branch.id} managers={user.roles.some((role) => managementRoles.includes(role))} />}
-        {activeView === 'insights' && <InsightsPanel api={api} token={token} branchId={branch.id} branches={overview.branches} />}
-        {activeView === 'dashboard' && <BohDashboardPanel api={api} token={token} branchIds={[branch.id]} branches={overview.branches} onError={setError} />}
+        {activeView === 'billing' && <BillingPanel api={api} token={token} branchId={branch.id} managers={access.roles.some((role) => managementRoles.includes(role))} />}
+        {activeView === 'insights' && <InsightsPanel api={api} token={token} branchId={branch.id} branches={overview.branches.filter((item) => (user.branchAccess?.[item.id] ?? user).roles.some((role) => managementRoles.includes(role)))} />}
+        {activeView === 'dashboard' && <BohDashboardPanel api={api} token={token} branchIds={[branch.id]} branches={overview.branches.filter((item) => hasPermission(user.branchAccess?.[item.id] ?? user, 'dashboard:read'))} onError={setError} />}
         {activeView === 'people' && <StaffOperationsPanel token={token} branchId={branch.id} onNotice={setNotice} onError={setError} />}
         {activeView === 'master' && <MasterDataPanel token={token} branchId={branch.id} onNotice={setNotice} onError={setError} />}
-        {activeView === 'boh' && <BohInventoryPanel api={api} token={token} branchId={branch.id} onNotice={setNotice} onError={setError} />}
+        {activeView === 'boh' && <BohInventoryPanel api={api} token={token} branchId={branch.id} timezone={branch.timezone} permissions={access.permissions} onNotice={setNotice} onError={setError} />}
         {activeView === 'setup' && <section className="operations-view" aria-labelledby="setup-title">
           <header className="workspace-heading"><div><h1 id="setup-title">Cấu hình chi nhánh</h1>
             <p>{branch.timezone} · {branch.currency}</p></div>
-            {hasPermission(user, 'area:write') && <button className="button button-primary" onClick={() => setModal({ type: 'area' })}><Icon name="plus" />Thêm khu vực</button>}
+            {hasPermission(access, 'area:write') && <button className="button button-primary" onClick={() => setModal({ type: 'area' })}><Icon name="plus" />Thêm khu vực</button>}
           </header>
           <div className="areas-grid">{branch.areas.map((area) =>
-            <AreaCard key={area.id} area={area} onAddTable={hasPermission(user, 'table:write') ? (selected) => setModal({ type: 'table', area: selected }) : undefined} />)}
+            <AreaCard key={area.id} area={area} onAddTable={hasPermission(access, 'table:write') ? (selected) => setModal({ type: 'table', area: selected }) : undefined} />)}
             {!branch.areas.length && <p className="empty-state">Chưa có khu vực và bàn.</p>}
           </div>
         </section>}

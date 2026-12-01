@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
-import { assert, assertBranchScope } from '../platform/errors.js';
+import { assert, branchAccess } from '../platform/errors.js';
 import type { Actor } from '../platform/types.js';
 import { allocateBill, calculateBill, methods, money } from './domain.js';
 import type { BillLine, BillSnapshot, Part, Policy } from './domain.js';
@@ -14,11 +14,11 @@ const managers = ['OWNER', 'ADMIN', 'MANAGER'];
 
 const cashierRoles = [...managers, 'CASHIER'];
 
-function permit(actor: Actor, command?: Command) {
+function permit(actor: Actor, branchId: string, command?: Command) {
   const roles = command?.action === 'create' ? [...cashierRoles, 'SERVER']
     : command && ['policy', 'approve-discount', 'void', 'refund'].includes(command.action) ? managers : cashierRoles;
 
-  assert(actor.roles.some((role) => roles.includes(role)), 'FORBIDDEN', 'Thiếu quyền thu ngân', 403);
+  assert(branchAccess(actor, branchId).roles.some((role) => roles.includes(role)), 'FORBIDDEN', 'Thiếu quyền thu ngân', 403);
 }
 
 export function createPostgresBillingRepository(pool: pg.Pool): BillingRepository {
@@ -275,7 +275,7 @@ export function createPostgresBillingRepository(pool: pg.Pool): BillingRepositor
       const differences = summary.totals.map((row) => ({ method: row.method, observed: command.observed[row.method], difference: command.observed[row.method] - row.expected }));
 
       if (differences.some((row) => row.difference !== 0)) {
-        assert(actor.roles.some((role) => managers.includes(role)), 'FORBIDDEN', 'Cần quản lý xử lý chênh lệch', 403);
+        assert(branchAccess(actor, current.id).roles.some((role) => managers.includes(role)), 'FORBIDDEN', 'Cần quản lý xử lý chênh lệch', 403);
         assert(command.reason, 'CONFLICT', 'Cần ghi lý do xử lý chênh lệch', 409);
       }
 
@@ -421,8 +421,7 @@ export function createPostgresBillingRepository(pool: pg.Pool): BillingRepositor
 
   return {
     async workspace(actor, branchId) {
-      permit(actor);
-      assertBranchScope(actor, branchId);
+      permit(actor, branchId);
       const current = await branch(pool, branchId);
 
       const sessions = await pool.query(
@@ -441,33 +440,28 @@ export function createPostgresBillingRepository(pool: pg.Pool): BillingRepositor
       return { day: current.day, sessions: sessions.rows, shifts: shifts.rows, recent: recent.rows, policy: await policy(pool, branchId) };
     },
     async bill(actor, id) {
-      permit(actor);
       const bill = await getBill(pool, id);
-      assertBranchScope(actor, bill.branch_id);
+      permit(actor, bill.branch_id);
 
       return detail(pool, bill);
     },
     async receipt(actor, id) {
-      permit(actor);
       const bill = await getBill(pool, id);
-      assertBranchScope(actor, bill.branch_id);
+      permit(actor, bill.branch_id);
       const rows = await pool.query('SELECT id, snapshot, issued_at AS "issuedAt" FROM bill_receipts WHERE bill_id=$1', [id]);
       assert(rows.rows[0], 'NOT_FOUND', 'Chưa có biên nhận', 404);
 
       return rows.rows[0];
     },
     async reconciliation(actor, branchId, day, shiftId) {
-      permit(actor);
-      assertBranchScope(actor, branchId);
+      permit(actor, branchId);
 
       return report(pool, branchId, day, shiftId);
     },
     async execute(actor, target, command, key, requestId) {
-      permit(actor, command);
-
       return transaction(async (client) => {
         const branchId = await targetBranch(client, target);
-        assertBranchScope(actor, branchId);
+        permit(actor, branchId, command);
         await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['billing-key', actor.id, key])]);
         await lockBranch(client, branchId);
         const fingerprint = JSON.stringify([target, command]);

@@ -1,4 +1,4 @@
-export type RoleCode = 'OWNER' | 'ADMIN' | 'MANAGER' | 'HOST' | 'SERVER' | 'KITCHEN' | 'BAR' | 'CASHIER';
+export type RoleCode = 'OWNER' | 'ADMIN' | 'MANAGER' | 'HOST' | 'SERVER' | 'KITCHEN' | 'BAR' | 'CASHIER' | 'PURCHASING' | 'WAREHOUSE';
 
 export type Actor = {
   id: string;
@@ -8,7 +8,10 @@ export type Actor = {
   permissions: string[];
   branchIds: string[];
   restaurantIds: string[];
+  branchAccess?: Record<string, BranchAccess>;
 };
+
+export type BranchAccess = { roles: RoleCode[]; permissions: string[] };
 
 export type AuthenticatedUser = Actor & { sessionId: string };
 
@@ -60,6 +63,7 @@ export type PlatformRepository = {
   isSessionRevoked(sessionId: string): Promise<boolean>;
   revokeSession(sessionId: string, actor: Actor, requestId: string): Promise<void>;
   getSetupOverview(actor: Actor): Promise<SetupOverview>;
+  setBranchRoles?(actor: Actor, branchId: string, userId: string, roles: RoleCode[], requestId: string): Promise<BranchAccess>;
   getBranchSetup(actor: Actor, branchId: string): Promise<SetupOverview['branches'][number]>;
   createRestaurant(actor: Actor, input: CreateRestaurantInput, requestId: string): Promise<Restaurant>;
   createBranch(actor: Actor, restaurantId: string, input: CreateBranchInput, requestId: string): Promise<Branch>;

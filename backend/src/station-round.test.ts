@@ -229,11 +229,12 @@ describe.each(backends)('F-20/F-21 station and serving (%s)', (mode) => {
         expect(staged.json().data.status).toBe('QUARANTINED');
         expect((await post(posPath, 'round-op-pos-duplicate', { ...sale, quantity: 3 })).statusCode).toBe(409);
         const eventId = String(staged.json().data.id);
+        const ledgerCountBeforeReplay = (await pool.query('SELECT count(*)::int AS count FROM inventory_ledger')).rows[0].count;
         const replayed = await post(`${posPath}/${eventId}/replay`, 'round-op-pos-replay', { recipeVersionId: 'recipe_chicken_v2' });
         expect(replayed.json().data.status).toBe('READY_FOR_REVIEW');
         const afterReplay = await app.inject({ url: reportPath, headers });
         expect(afterReplay.json().data.theory).toEqual(report.json().data.theory);
-        expect((await pool.query('SELECT count(*)::int AS count FROM inventory_ledger')).rows[0].count).toBe(0);
+        expect((await pool.query('SELECT count(*)::int AS count FROM inventory_ledger')).rows[0].count).toBe(ledgerCountBeforeReplay);
 
         const suggestion = await post('/ai/recipes/suggest', 'round-insights-suggest', {
           branchId: 'branch_central', menuItemId: 'item_chicken', text: '120g Ức gà'

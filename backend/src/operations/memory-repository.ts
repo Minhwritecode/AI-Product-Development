@@ -223,6 +223,20 @@ export function createMemoryOperationsRepository(): OperationsRepository {
 
  return shift;
     },
+    async openShift(actor, shiftId, requestId) {
+      const shift = getShift(shiftId);
+      assertPermission(actor, 'shift:write', shift.branchId);
+
+      if (shift.status === 'OPEN') return { id: shift.id, status: shift.status };
+
+      const now = Date.now();
+      assert(shift.status === 'PLANNED' && Date.parse(shift.startsAt) <= now && Date.parse(shift.endsAt) > now,
+        'CONFLICT', 'Chỉ mở được ca đã lên lịch trong khung giờ hiện tại', 409);
+      shift.status = 'OPEN';
+      audit('SHIFT_OPENED', 'SHIFT', shiftId, actor, requestId);
+
+      return { id: shift.id, status: shift.status };
+    },
     async assignShift(actor, shiftId, input, requestId) {
       managerWrite(actor, 'shift:write'); const shift = getShift(shiftId); branchCheck(actor, shift.branchId); const member = getStaff(input.staffId);
       assert(member.branchId === shift.branchId, 'OUT_OF_SCOPE', 'Staff belongs to another branch', 403); assert(member.status === 'ACTIVE', 'CONFLICT', 'Inactive staff cannot be assigned', 409); assert(member.roleCodes.includes(input.roleCode), 'VALIDATION_ERROR', 'Staff does not hold the selected role');
@@ -345,7 +359,9 @@ export function createMemoryOperationsRepository(): OperationsRepository {
     async getBohWorkspace(actor, branchId): Promise<BohWorkspace> {
       branchCheck(actor, branchId);
 
-      return { purchaseOrders: [...purchaseOrders.values()].filter((po) => po.branchId === branchId), receipts: [...receipts.values()].filter((receipt) => receipt.branchId === branchId), stockBalances: [...balances.values()], stockRequests: [...stockRequests.values()], dailyCounts: [...dailyCounts.values()].filter((count) => count.branchId === branchId), wastage: [...wastage.values()].filter((item) => item.branchId === branchId), ledger: [...ledger] };
+      return { stockLocations: [...new Map([...balances.values()].flatMap((balance) => !balance.branchId || balance.branchId === branchId
+        ? [[balance.locationId, { id: balance.locationId, label: balance.locationLabel, kind: balance.locationKind }]] : [])).values()],
+        purchaseOrders: [...purchaseOrders.values()].filter((po) => po.branchId === branchId), receipts: [...receipts.values()].filter((receipt) => receipt.branchId === branchId), stockBalances: [...balances.values()], stockRequests: [...stockRequests.values()], dailyCounts: [...dailyCounts.values()].filter((count) => count.branchId === branchId), wastage: [...wastage.values()].filter((item) => item.branchId === branchId), ledger: [...ledger] };
     },
     async getDashboardReport(actor, filters: DashboardFilters): Promise<DashboardReport> {
       assertPermission(actor, 'dashboard:read');

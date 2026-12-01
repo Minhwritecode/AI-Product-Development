@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type pg from 'pg';
-import { assert, assertBranchScope, assertPermission } from '../platform/errors.js';
+import { assert, assertPermission } from '../platform/errors.js';
 import type { Actor } from '../platform/types.js';
 import type { CreateQueueInput, FohRepository, FrontDoorStatus, OperatingState, QueueEntry, Reservation } from './types.js';
 
@@ -29,8 +29,8 @@ export function createPostgresFohRepository(pool: pg.Pool): FohRepository {
     }
   }
 
-  async function replay<T extends QueueEntry | Reservation>(key: string, command: string): Promise<T | undefined> {
-    const result = await pool.query<{ response: T }>('SELECT response FROM guest_idempotency_records WHERE idempotency_key = $1 AND command = $2', [key, command]);
+  async function replay<T extends QueueEntry | Reservation>(key: string, command: string, executor: Pick<pg.Pool, 'query'> = pool): Promise<T | undefined> {
+    const result = await executor.query<{ response: T }>('SELECT response FROM guest_idempotency_records WHERE idempotency_key = $1 AND command = $2', [key, command]);
 
     return result.rowCount ? result.rows[0].response : undefined;
   }
@@ -127,16 +127,14 @@ export function createPostgresFohRepository(pool: pg.Pool): FohRepository {
     },
 
     async listQueue(actor: Actor, branchId) {
-      assertPermission(actor, 'queue:read');
-      assertBranchScope(actor, branchId);
+      assertPermission(actor, 'queue:read', branchId);
       const result = await pool.query<QueueRow>('SELECT id, branch_id, queue_code, status, party_size, time_budget_minutes, language, nickname, notification_opt_in, created_at, called_at, completed_at FROM queue_entries WHERE branch_id = $1 ORDER BY created_at ASC', [branchId]);
 
       return result.rows.map((row) => mapQueue(row, ''));
     },
 
     async listReservations(actor, branchId, date) {
-      assertPermission(actor, 'reservation:read');
-      assertBranchScope(actor, branchId);
+      assertPermission(actor, 'reservation:read', branchId);
       await pool.query('UPDATE reservations SET status = \'EXPIRED\', updated_at = now() WHERE branch_id = $1 AND status = \'HELD\' AND hold_until IS NOT NULL AND hold_until <= now()', [branchId]);
       const result = await pool.query<ReservationRow>(`SELECT ${reservationSelect} FROM reservations WHERE branch_id = $1 AND ($2::date IS NULL OR reserved_for >= $2::date AND reserved_for < ($2::date + interval '1 day')) ORDER BY reserved_for ASC`, [branchId, date ?? null]);
 
@@ -144,13 +142,11 @@ export function createPostgresFohRepository(pool: pg.Pool): FohRepository {
     },
 
     async commandQueue(actor, queueId, command, requestId, reason) {
-      assertPermission(actor, 'queue:write');
-
       return transaction(async (client) => {
         const result = await client.query<QueueRow>('SELECT id, branch_id, queue_code, status, party_size, time_budget_minutes, language, nickname, notification_opt_in, created_at, called_at, completed_at FROM queue_entries WHERE id = $1 FOR UPDATE', [queueId]);
 
         assert(result.rowCount, 'NOT_FOUND', 'Queue entry not found', 404);
-        assertBranchScope(actor, result.rows[0].branch_id);
+        assertPermission(actor, 'queue:write', result.rows[0].branch_id);
         assert(command !== 'cancel' || Boolean(reason?.trim()), 'VALIDATION_ERROR', 'Cancellation reason is required');
         const allowed: Record<typeof command, QueueEntry['status']> = { call: 'CALLED', seat: 'SEATED', cancel: 'CANCELLED', expire: 'EXPIRED' };
         assert((command === 'call' && result.rows[0].status === 'WAITING') || (command === 'seat' && result.rows[0].status === 'CALLED') || (command === 'cancel' && ['WAITING', 'CALLED'].includes(result.rows[0].status)) || (command === 'expire' && ['WAITING', 'CALLED'].includes(result.rows[0].status)), 'CONFLICT', 'Queue entry cannot transition from this state', 409);
@@ -163,13 +159,16 @@ export function createPostgresFohRepository(pool: pg.Pool): FohRepository {
     },
 
     async createReservation(actor, input, idempotencyKey, requestId) {
-      assertPermission(actor, 'reservation:write');
-      assertBranchScope(actor, input.branchId);
+      assertPermission(actor, 'reservation:write', input.branchId);
       assert(input.partySize >= 1 && input.partySize <= 20, 'VALIDATION_ERROR', 'Party size must be between 1 and 20');
       assert(Number.isFinite(new Date(input.reservedFor).getTime()), 'VALIDATION_ERROR', 'Reservation time is invalid');
       const previous = await replay<Reservation>(idempotencyKey, 'RESERVATION_CREATE');
 
-      if (previous) return previous;
+      if (previous) {
+        assert(previous.branchId === input.branchId, 'CONFLICT', 'Idempotency key already used', 409);
+
+        return previous;
+      }
 
       return transaction(async (client) => {
         const branch = await client.query('SELECT id FROM branches WHERE id = $1 AND status = \'ACTIVE\' FOR UPDATE', [input.branchId]);
@@ -195,16 +194,18 @@ export function createPostgresFohRepository(pool: pg.Pool): FohRepository {
     },
 
     async commandReservation(actor, reservationId, command, idempotencyKey, requestId) {
-      assertPermission(actor, 'reservation:write');
-      const previous = await replay<Reservation>(idempotencyKey, 'RESERVATION_COMMAND');
-
-      if (previous) return previous;
-
       return transaction(async (client) => {
         const current = await client.query<ReservationRow>(`SELECT ${reservationSelect} FROM reservations WHERE id = $1 FOR UPDATE`, [reservationId]);
 
         assert(current.rowCount, 'NOT_FOUND', 'Reservation not found', 404);
-        assertBranchScope(actor, current.rows[0].branch_id);
+        assertPermission(actor, 'reservation:write', current.rows[0].branch_id);
+        const previous = await replay<Reservation>(idempotencyKey, 'RESERVATION_COMMAND', client);
+
+        if (previous) {
+          assert(previous.id === reservationId && previous.branchId === current.rows[0].branch_id, 'CONFLICT', 'Idempotency key already used', 409);
+
+          return previous;
+        }
 
         if (current.rows[0].status === 'HELD' && current.rows[0].hold_until && Date.parse(current.rows[0].hold_until) <= Date.now()) {
           await client.query('UPDATE reservations SET status = \'EXPIRED\', updated_at = now() WHERE id = $1', [reservationId]);
@@ -227,8 +228,7 @@ export function createPostgresFohRepository(pool: pg.Pool): FohRepository {
     },
 
     async setOperatingState(actor, branchId, state, reason, requestId) {
-      assertPermission(actor, 'queue:write');
-      assertBranchScope(actor, branchId);
+      assertPermission(actor, 'queue:write', branchId);
       assert(reason.trim().length >= 3, 'VALIDATION_ERROR', 'Operating state reason is required');
 
       await transaction(async (client) => {

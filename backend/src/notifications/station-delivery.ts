@@ -86,7 +86,7 @@ export async function deliverNextStationNotification(pool: pg.Pool, config: NonN
      JOIN users u ON u.id=d.actor_id AND u.status='ACTIVE'
      JOIN branch_memberships bm ON bm.user_id=d.actor_id AND bm.branch_id=d.branch_id
      WHERE d.branch_id=$1 AND d.refreshed_at>now()-interval '30 days'
-       AND EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id=d.actor_id AND r.role_code IN ('SERVER','MANAGER'))
+       AND EXISTS (SELECT 1 FROM branch_access_roles r WHERE r.user_id=d.actor_id AND r.branch_id=d.branch_id AND r.role_code IN ('SERVER','MANAGER'))
        AND NOT EXISTS (SELECT 1 FROM session_revocations r WHERE r.session_id=d.session_id)`, [event.branch_id]
   )).rows : undefined;
 

@@ -144,7 +144,7 @@ export type GoodsReceiptLine = { ingredientId: string; acceptedQuantity: number;
 
 export type GoodsReceipt = { id: string; branchId: string; purchaseOrderId: string; status: GoodsReceiptStatus; lines: GoodsReceiptLine[]; confirmedAt?: string; createdAt: string };
 
-export type StockBalance = { locationId: string; locationLabel: string; locationKind: 'WAREHOUSE' | 'BRANCH'; branchId?: string; ingredientId: string; quantity: number; reorderPoint?: number; unit: string; updatedAt: string };
+export type StockBalance = { locationId: string; locationLabel: string; locationKind: 'WAREHOUSE' | 'BRANCH'; branchId?: string; ingredientId: string; quantity: number; reorderPoint?: number; unit: string; updatedAt: string; reconciliationRequired?: boolean; };
 
 export type StockLedgerEntry = { id: string; locationId: string; ingredientId: string; quantityDelta: number; unit: string; eventType: string; sourceType: string; sourceId: string; createdAt: string };
 
@@ -158,7 +158,7 @@ export type DailyCount = { id: string; branchId: string; businessDate: string; s
 
 export type WastageRecord = { id: string; branchId: string; ingredientId: string; quantity: number; unit: string; reason: string; standardPrice: number; value: number; status: WastageStatus; note?: string; createdAt: string };
 
-export type BohWorkspace = { purchaseOrders: PurchaseOrder[]; receipts: GoodsReceipt[]; stockBalances: StockBalance[]; stockRequests: StockRequest[]; dailyCounts: DailyCount[]; wastage: WastageRecord[]; ledger: StockLedgerEntry[] };
+export type BohWorkspace = { stockLocations?: Array<{ id: string; kind: 'WAREHOUSE' | 'BRANCH'; label: string }>; purchaseOrders: PurchaseOrder[]; receipts: GoodsReceipt[]; stockBalances: StockBalance[]; stockRequests: StockRequest[]; dailyCounts: DailyCount[]; wastage: WastageRecord[]; ledger: StockLedgerEntry[] };
 
 export type DashboardMetric = { value: number; unit: 'COUNT' | 'VND' | 'STOCK_UNITS' | 'NOT_AVAILABLE'; sourceCount: number };
 
@@ -237,6 +237,7 @@ export type OperationsRepository = {
   getStaffWorkspace(actor: Actor, branchId: string): Promise<StaffWorkspace>;
   createStaff(actor: Actor, input: CreateStaffInput, requestId: string): Promise<StaffProfile>;
   createShift(actor: Actor, input: CreateShiftInput, requestId: string): Promise<Shift>;
+  openShift(actor: Actor, shiftId: string, requestId: string): Promise<Pick<Shift, 'id' | 'status'>>;
   assignShift(actor: Actor, shiftId: string, input: CreateAssignmentInput, requestId: string): Promise<ShiftAssignment>;
   createTask(actor: Actor, input: CreateTaskInput, requestId: string): Promise<OperationalTask>;
   commandTask(actor: Actor, taskId: string, command: 'claim' | 'route' | 'resolve' | 'escalate' | 'handover', input: TaskCommandInput, requestId: string): Promise<OperationalTask>;

@@ -1,12 +1,13 @@
 import type pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { verifyPassword } from '../security/password.js';
-import { AppError, assert, assertBranchScope, assertPermission } from './errors.js';
+import { AppError, assert, assertBranchScope, assertPermission, branchAccess } from './errors.js';
 import type {
   Actor,
   Area,
   AuditLogRecord,
   Branch,
+  BranchAccess,
   CreateAreaInput,
   CreateBranchInput,
   CreateRestaurantInput,
@@ -46,11 +47,20 @@ export function createPostgresRepository(pool: pg.Pool): PlatformRepository {
 
     if (!user.rowCount) return null;
 
-    const [roles, permissions, memberships, restaurantMemberships] = await Promise.all([
+    const [roles, permissions, memberships, restaurantMemberships, branchGrants] = await Promise.all([
       pool.query<{ code: Actor['roles'][number] }>('SELECT role_code AS code FROM user_roles WHERE user_id = $1', [userId]),
       pool.query<{ code: string }>('SELECT DISTINCT rp.permission_code AS code FROM user_roles ur JOIN role_permissions rp ON rp.role_code = ur.role_code WHERE ur.user_id = $1', [userId]),
       pool.query<{ branch_id: string; restaurant_id: string }>('SELECT bm.branch_id, b.restaurant_id FROM branch_memberships bm JOIN branches b ON b.id = bm.branch_id WHERE bm.user_id = $1', [userId]),
-      pool.query<{ restaurant_id: string }>('SELECT restaurant_id FROM restaurant_memberships WHERE user_id = $1', [userId])
+      pool.query<{ restaurant_id: string }>('SELECT restaurant_id FROM restaurant_memberships WHERE user_id = $1 ORDER BY restaurant_id', [userId]),
+      pool.query<{ branch_id: string } & BranchAccess>(
+        `SELECT membership.branch_id,
+           COALESCE(array_agg(DISTINCT access_role.role_code) FILTER (WHERE access_role.role_code IS NOT NULL), '{}') AS roles,
+           COALESCE(array_agg(DISTINCT permission.permission_code) FILTER (WHERE permission.permission_code IS NOT NULL), '{}') AS permissions
+         FROM branch_memberships membership
+         LEFT JOIN branch_access_roles access_role USING (user_id, branch_id)
+         LEFT JOIN role_permissions permission USING (role_code)
+         WHERE membership.user_id = $1 GROUP BY membership.branch_id`, [userId]
+      )
     ]);
 
     return {
@@ -59,6 +69,7 @@ export function createPostgresRepository(pool: pg.Pool): PlatformRepository {
       displayName: user.rows[0].display_name,
       roles: roles.rows.map((row) => row.code),
       permissions: permissions.rows.map((row) => row.code),
+      branchAccess: Object.fromEntries(branchGrants.rows.map(({ branch_id, roles, permissions }) => [branch_id, { roles, permissions }])),
       branchIds: memberships.rows.map((row) => row.branch_id),
       restaurantIds: [...new Set([...memberships.rows.map((row) => row.restaurant_id), ...restaurantMemberships.rows.map((row) => row.restaurant_id)])]
     };
@@ -157,6 +168,41 @@ export function createPostgresRepository(pool: pg.Pool): PlatformRepository {
       return { restaurant: mapRestaurant(restaurantResult.rows[0]), branches: await Promise.all(branches.rows.map((row) => branchSetup(actor, row.id))) };
     },
     getBranchSetup: branchSetup,
+    async setBranchRoles(actor, branchId, userId, roles, requestId) {
+      const administrators = branchAccess(actor, branchId).roles;
+      assert(administrators.includes('OWNER') || administrators.includes('ADMIN'), 'FORBIDDEN', 'Branch administrator required', 403);
+      assert(actor.id !== userId, 'FORBIDDEN', 'Use another administrator to change your access', 403);
+
+      return withTransaction(async (client) => {
+        const membership = await client.query(
+          `SELECT 1 FROM branch_memberships WHERE user_id = $1 AND branch_id = $2 FOR UPDATE`,
+          [userId, branchId]
+        );
+
+        assert(membership.rowCount, 'NOT_FOUND', 'Branch member not found', 404);
+
+        const owner = await client.query(
+          `SELECT 1 FROM branch_access_roles WHERE user_id = $1 AND branch_id = $2 AND role_code = 'OWNER'`,
+          [userId, branchId]
+        );
+
+        assert(!owner.rowCount, 'FORBIDDEN', 'Owner access cannot be changed here', 403);
+        await client.query('UPDATE branch_memberships SET use_scoped_roles = true WHERE user_id = $1 AND branch_id = $2', [userId, branchId]);
+        await client.query('DELETE FROM branch_membership_roles WHERE user_id = $1 AND branch_id = $2', [userId, branchId]);
+        await client.query(
+          'INSERT INTO branch_membership_roles (user_id, branch_id, role_code) SELECT $1, $2, unnest($3::text[])',
+          [userId, branchId, roles]
+        );
+
+        const grants = await client.query<{ permission_code: string }>(
+          'SELECT DISTINCT permission_code FROM role_permissions WHERE role_code = ANY($1::text[]) ORDER BY permission_code', [roles]
+        );
+
+        await audit(client, actor, requestId, 'BRANCH_ROLES_SET', 'USER', userId, branchId);
+
+        return { roles, permissions: grants.rows.map(({ permission_code }) => permission_code) };
+      });
+    },
     async createRestaurant(actor, input: CreateRestaurantInput, requestId) {
       assertPermission(actor, 'restaurant:write');
       assert(input.name.trim().length >= 2, 'VALIDATION_ERROR', 'Restaurant name must be at least 2 characters');
@@ -197,7 +243,7 @@ export function createPostgresRepository(pool: pg.Pool): PlatformRepository {
       }
     },
     async updateBranch(actor, branchId, input: UpdateBranchInput, requestId) {
-      assertPermission(actor, 'branch:write');
+      assertPermission(actor, 'branch:write', branchId);
       const current = await branchSetup(actor, branchId);
 
       return withTransaction(async (client) => {
@@ -208,8 +254,7 @@ export function createPostgresRepository(pool: pg.Pool): PlatformRepository {
       });
     },
     async createArea(actor, branchId, input: CreateAreaInput, requestId) {
-      assertPermission(actor, 'area:write');
-      assertBranchScope(actor, branchId);
+      assertPermission(actor, 'area:write', branchId);
       assert(input.name.trim().length >= 2, 'VALIDATION_ERROR', 'Area name must be at least 2 characters');
       const id = `area_${randomUUID().slice(0, 8)}`;
 
@@ -227,10 +272,9 @@ export function createPostgresRepository(pool: pg.Pool): PlatformRepository {
       }
     },
     async createTable(actor, areaId, input: CreateTableInput, requestId) {
-      assertPermission(actor, 'table:write');
       const areaResult = await pool.query<{ branch_id: string }>('SELECT branch_id FROM areas WHERE id = $1', [areaId]);
       assert(areaResult.rowCount, 'NOT_FOUND', 'Area not found', 404);
-      assertBranchScope(actor, areaResult.rows[0].branch_id);
+      assertPermission(actor, 'table:write', areaResult.rows[0].branch_id);
       assert(input.label.trim().length >= 1, 'VALIDATION_ERROR', 'Table label is required');
       assert(Number.isInteger(input.capacity) && input.capacity > 0 && input.capacity <= 30, 'VALIDATION_ERROR', 'Table capacity must be an integer between 1 and 30');
       const id = `table_${randomUUID().slice(0, 8)}`;
@@ -259,7 +303,17 @@ export function createPostgresRepository(pool: pg.Pool): PlatformRepository {
 
       if (filters.action) { values.push(filters.action); clauses.push(`action = $${values.length}`); }
 
-      if (!actor.branchIds.includes('*')) { values.push(actor.branchIds); clauses.push(`branch_id = ANY($${values.length}::text[])`); }
+      if (actor.branchAccess) {
+        const ids = actor.branchIds.filter((id) => {
+          const access = branchAccess(actor, id);
+
+          return access.roles.some((role) => ['OWNER', 'ADMIN', 'MANAGER'].includes(role))
+            || access.permissions.includes('dashboard:read') || access.permissions.includes('*');
+        });
+
+        values.push(ids);
+        clauses.push(`branch_id = ANY($${values.length}::text[])`);
+      }
 
       const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200);
 

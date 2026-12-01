@@ -416,6 +416,10 @@ export function registerOperationsRoutes(
     return reply.code(201).send(envelope(await operationsRepository.createShift(actor(request), readBody<CreateShiftInput>(request), request.id), request.id));
   });
 
+  app.post<{ Params: { shiftId: string } }>('/api/v1/shifts/:shiftId/open', { preHandler: authenticate }, async (request) => {
+    return envelope(await operationsRepository.openShift(actor(request), request.params.shiftId, request.id), request.id);
+  });
+
   app.post<{ Params: { shiftId: string }; Body: CreateAssignmentInput }>('/api/v1/shifts/:shiftId/assignments', { preHandler: authenticate, schema: assignmentSchema }, async (request, reply) => {
     return reply.code(201).send(envelope(await operationsRepository.assignShift(actor(request), request.params.shiftId, readBody<CreateAssignmentInput>(request), request.id), request.id));
   });
