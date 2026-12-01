@@ -1,3 +1,6 @@
+import { DevicePushSettings } from './mobile/DevicePushSettings';
+import { InsightsPanel } from './features/insights/InsightsPanel';
+import { BillingPanel } from './features/billing/BillingPanel';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { LuminexLogo } from './components/LuminexLogo';
 import { BohDashboardPanel } from './features/boh/BohDashboardPanel';
@@ -10,9 +13,9 @@ import { FohQueuePanel } from './features/foh/FohQueuePanel';
 import { GuestFrontDoor } from './features/guest/GuestFrontDoor';
 import { GuestTableMenu } from './features/guest/GuestTableMenu';
 import { StationKdsPanel } from './features/kds/StationKdsPanel';
-import { createApiClient, type Area, type Branch, type RestaurantTable, type SessionUser, type SetupOverview } from './lib/api';
+import { ApiRequestError, type Area, type Branch, type RestaurantTable, type SessionUser, type SetupOverview } from './lib/api';
 
-const api = createApiClient(import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:5000/api');
+import { api } from './lib/client';
 
 const sessionStorageKey = 'luminex.session';
 
@@ -21,12 +24,14 @@ const navigation = [
     { id: 'foh', label: 'Đặt bàn và hàng chờ', icon: 'layers' },
     { id: 'floor', label: 'Bàn và vệ sinh', icon: 'grid' },
     { id: 'kds', label: 'Bếp và quầy bar', icon: 'box' },
-    { id: 'serving', label: 'Phục vụ món', icon: 'check' }
+    { id: 'serving', label: 'Phục vụ món', icon: 'check' },
+    { id: 'billing', label: 'Thu ngân', icon: 'box' }
   ] },
   { label: 'Kho và dữ liệu', items: [
     { id: 'boh', label: 'Kho và mua hàng', icon: 'box' },
     { id: 'master', label: 'Danh mục và thực đơn', icon: 'layers' },
-    { id: 'dashboard', label: 'Báo cáo vận hành', icon: 'chart' }
+    { id: 'dashboard', label: 'Báo cáo kho', icon: 'chart' },
+    { id: 'insights', label: 'Báo cáo vận hành', icon: 'chart' }
   ] },
   { label: 'Quản trị', items: [
     { id: 'setup', label: 'Cấu hình chi nhánh', icon: 'grid' },
@@ -95,10 +100,12 @@ function Sidebar({ view, onView, onLogout, allowed }: {
 
 function allowedViews(user: SessionUser): View[] {
   if (user.roles.some((role) => ['OWNER', 'ADMIN', 'MANAGER'].includes(role))) {
-    return ['floor', 'foh', 'kds', 'serving', 'boh', 'master', 'dashboard', 'setup', 'people'];
+    return ['floor', 'foh', 'kds', 'serving', 'billing', 'boh', 'master', 'dashboard', 'insights', 'setup', 'people'];
   }
 
   const views: View[] = [];
+
+  if (user.roles.includes('CASHIER')) views.push('billing');
 
   if (user.roles.includes('HOST')) views.push('foh', 'floor');
 
@@ -119,24 +126,69 @@ function SetupModal({ modal, onClose, onCreateArea, onCreateTable }: { modal: { 
   return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><button className="modal-close" onClick={onClose} aria-label="Đóng">×</button><h2 id="modal-title">{isArea ? 'Thêm khu vực mới' : `Thêm bàn vào ${modal.area?.name}`}</h2><p>{isArea ? 'Ví dụ: Main floor, Rooftop hoặc Private room.' : 'Gán bàn vào floor area để FOH quản lý readiness.'}</p><form onSubmit={submit}>{isArea ? <label>Tên khu vực<input autoFocus value={name} onChange={(event) => setName(event.target.value)} required minLength={2} placeholder="Main floor" /></label> : <><label>Nhãn bàn<input autoFocus value={name} onChange={(event) => setName(event.target.value)} required placeholder="T04" /></label><label>Sức chứa<input type="number" min="1" max="30" value={capacity} onChange={(event) => setCapacity(Number(event.target.value))} required /></label></>}{error && <p className="form-error" role="alert"><Icon name="alert" />{error}</p>}<div className="modal-actions"><button type="button" className="button button-secondary" onClick={onClose}>Hủy</button><button className="button button-primary" disabled={submitting}>{submitting ? 'Đang lưu…' : 'Lưu cấu hình'}<Icon name="arrow" /></button></div></form></section></div>; }
 
 function App() {
+  const [restoreRetry, setRestoreRetry] = useState(0);
+  const [restoreFailed, setRestoreFailed] = useState(false);
   const [user, setUser] = useState<SessionUser | null>(null);
-  const [token, setToken] = useState<string | null>(null); const [overview, setOverview] = useState<SetupOverview | null>(null); const [selectedBranchId, setSelectedBranchId] = useState(''); const [loading, setLoading] = useState(true); const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [modal, setModal] = useState<{ type: 'area' | 'table'; area?: Area } | null>(null); const [view, setView] = useState<View>('setup');
-  useEffect(() => { const saved = localStorage.getItem(sessionStorageKey);
+  const [token, setToken] = useState<string | null>(null); const [overview, setOverview] = useState<SetupOverview | null>(null); const [selectedBranchId, setSelectedBranchId] = useState(''); const [loading, setLoading] = useState(true); const [error, setError] = useState(''); const [notice, setNotice] = useState(''); const [modal, setModal] = useState<{ type: 'area' | 'table'; area?: Area } | null>(null);
 
- if (!saved) { setLoading(false);
+ const [view, setView] = useState<View>(() => {
+    const requested = new URLSearchParams(window.location.search).get('view');
+
+    return navigation.flatMap((group) => [...group.items]).find((item) => item.id === requested)?.id ?? 'setup';
+  });
+
+  useEffect(() => {
+    if (window.location.pathname.startsWith('/guest')) return;
+    const saved = localStorage.getItem(sessionStorageKey);
+
+    if (!saved) { setLoading(false);
 
  return; }
 
- try {
-   // SAFETY: localStorage is written by this app's login flow; a failed API call removes any stale or malformed value.
-   const session = JSON.parse(saved) as { token: string };
-   Promise.all([api.overview(session.token), api.me(session.token)]).then(([data, currentUser]) => { setToken(session.token); setUser(currentUser); setOverview(data); setSelectedBranchId(data.branches[0]?.id ?? ''); }).catch(() => localStorage.removeItem(sessionStorageKey)).finally(() => setLoading(false));
- } catch { localStorage.removeItem(sessionStorageKey); setLoading(false); } }, []);
+    let current = true;
+    setLoading(true);
+    setRestoreFailed(false);
+
+    try {
+      // SAFETY: localStorage is written by this app's login flow and the token is verified by the API.
+      const session = JSON.parse(saved) as { token: string };
+      Promise.all([api.overview(session.token), api.me(session.token)]).then(([data, currentUser]) => {
+        if (!current) return;
+        setToken(session.token);
+        setUser(currentUser);
+        setOverview(data);
+        setSelectedBranchId(data.branches[0]?.id ?? '');
+      }).catch((caught) => {
+        if (!current) return;
+
+        if (caught instanceof ApiRequestError && caught.status === 401) localStorage.removeItem(sessionStorageKey);
+        else setRestoreFailed(true);
+      }).finally(() => { if (current) setLoading(false); });
+    } catch {
+      localStorage.removeItem(sessionStorageKey);
+      setLoading(false);
+    }
+
+    return () => { current = false; };
+  }, [restoreRetry]);
   const branch = useMemo<Branch | null>(() => overview?.branches.find((candidate) => candidate.id === selectedBranchId) ?? overview?.branches[0] ?? null, [overview, selectedBranchId]);
 
   async function refresh(nextToken = token) { if (!nextToken) return; const data = await api.overview(nextToken); setOverview(data); setSelectedBranchId((current) => data.branches.some((item) => item.id === current) ? current : data.branches[0]?.id ?? ''); }
 
-  async function logout() { if (token) await api.logout(token).catch(() => undefined); localStorage.removeItem(sessionStorageKey); setToken(null); setUser(null); setOverview(null); }
+  async function logout() {
+    try {
+      if (token) await api.logout(token);
+    } catch (caught) {
+      if (!(caught instanceof ApiRequestError && caught.status === 401)) {
+        setError('Chưa thu hồi được phiên. Kết nối mạng rồi thử đăng xuất lại.');
+
+        return;
+      }
+    }
+
+    localStorage.removeItem(sessionStorageKey);
+    setToken(null); setUser(null); setOverview(null);
+  }
 
   async function createArea(name: string) { if (!token || !branch) return; await api.createArea(token, branch.id, { name }); await refresh(); setModal(null); setNotice(`Đã thêm khu vực “${name}”.`); }
 
@@ -154,6 +206,11 @@ function App() {
   if (window.location.pathname.startsWith('/guest')) return <GuestFrontDoor api={api} branchId={new URLSearchParams(window.location.search).get('branchId') ?? 'branch_central'} />;
 
   if (loading) return <div className="loading-screen"><span className="spinner" />Đang mở command center…</div>;
+
+  if (restoreFailed) return <main className="loading-screen">
+    <p>Chưa kết nối được để mở phiên. Kiểm tra mạng và thử lại.</p>
+    <button className="button button-primary" onClick={() => setRestoreRetry((value) => value + 1)}>Thử lại</button>
+  </main>;
 
   if (!token || !overview || !user) return <Login onLogin={(nextToken, data, currentUser) => {
     setToken(nextToken); setUser(currentUser); setOverview(data); setSelectedBranchId(data.branches[0]?.id ?? '');
@@ -186,10 +243,14 @@ function App() {
       {notice && <div className="notice" role="status"><Icon name="check" />{notice}<button onClick={() => setNotice('')} aria-label="Đóng thông báo">×</button></div>}
       {error && <div className="notice notice-error" role="alert"><Icon name="alert" />{error}<button onClick={() => setError('')} aria-label="Đóng lỗi">×</button></div>}
       <div key={branch.id}>
+        {user.roles.some((role) => role === 'SERVER' || role === 'MANAGER') &&
+          <DevicePushSettings api={api} auth={token} branchId={branch.id} />}
         {activeView === 'foh' && <FohQueuePanel api={api} token={token} branchId={branch.id} onError={setError} />}
         {activeView === 'floor' && <FloorPanel api={api} token={token} branchId={branch.id} />}
         {activeView === 'kds' && <StationKdsPanel api={api} token={token} branchId={branch.id} roles={user.roles} />}
         {activeView === 'serving' && <ServingPanel api={api} token={token} branchId={branch.id} />}
+        {activeView === 'billing' && <BillingPanel api={api} token={token} branchId={branch.id} managers={user.roles.some((role) => ['OWNER', 'ADMIN', 'MANAGER'].includes(role))} />}
+        {activeView === 'insights' && <InsightsPanel api={api} token={token} branchId={branch.id} branches={overview.branches} />}
         {activeView === 'dashboard' && <BohDashboardPanel api={api} token={token} branchIds={[branch.id]} branches={overview.branches} onError={setError} />}
         {activeView === 'people' && <StaffOperationsPanel token={token} branchId={branch.id} onNotice={setNotice} onError={setError} />}
         {activeView === 'master' && <MasterDataPanel token={token} branchId={branch.id} onNotice={setNotice} onError={setError} />}

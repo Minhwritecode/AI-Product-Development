@@ -1,3 +1,6 @@
+import type { OperationalReport, PosSale, PosReview, RecipeSuggestion, Copilot, Topic } from '../features/insights/types';
+import type { BillingBill, BillingBody, BillingWorkspace, Receipt, Reconciliation } from '../features/billing/types';
+
 export type ApiError = { code: string; message: string; fields?: Record<string, string | number | boolean | null> };
 
 export type ApiEnvelope<T> = {
@@ -136,10 +139,18 @@ export type StationCommand = 'accept' | 'start' | 'ready' | 'delay' | 'reject' |
 
 export type StationCommandDetails = { reason: string; recipientId?: string; lineIndex?: number; quantity?: number };
 
+export class ApiRequestError extends Error {
+  constructor(message: string, public readonly status: number) { super(message); }
+}
+
 export function createApiClient(baseUrl: string) {
   const root = baseUrl.replace(/\/$/, '');
 
   async function request<T>(path: string, options: RequestInit = {}, token?: string): Promise<T> {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      throw new Error('Chưa có kết nối. Vui lòng thử lại khi có mạng.');
+    }
+
     const headers = new Headers(options.headers);
 
     if (options.body != null) headers.set('Content-Type', 'application/json');
@@ -156,7 +167,7 @@ export function createApiClient(baseUrl: string) {
     const envelope = (await response.json()) as ApiEnvelope<T>;
 
     if (!response.ok || envelope.error) {
-      const error = new Error(envelope.error?.message ?? `Request failed with status ${response.status}`);
+      const error = new ApiRequestError(envelope.error?.message ?? `Request failed with status ${response.status}`, response.status);
 
       if (path === '/v1/guest/table-status' && response.status === 401) error.name = 'GuestQrUnavailable';
       throw error;
@@ -168,6 +179,45 @@ export function createApiClient(baseUrl: string) {
   }
 
   return {
+    operationalReport: (token: string, branchId: string, day?: string, shiftId?: string, exportFile = false) => {
+      const query = new URLSearchParams();
+
+      if (day) query.set('day', day);
+
+      if (shiftId) query.set('shiftId', shiftId);
+
+      return request<OperationalReport>(`/v1/branches/${encodeURIComponent(branchId)}/operational-report${exportFile ? '/export' : ''}?${query}`, {}, token);
+    },
+    posReview: (token: string, branchId: string) => request<PosReview[]>(`/v1/branches/${encodeURIComponent(branchId)}/integrations/pos/review`, {}, token),
+    stagePosSale: (token: string, branchId: string, sale: PosSale, key: string) => request<PosReview>(
+      `/v1/branches/${encodeURIComponent(branchId)}/integrations/pos/review`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(sale) }, token),
+    replayPosSale: (token: string, branchId: string, id: string, recipeVersionId: string, key: string) => request<PosReview>(
+      `/v1/branches/${encodeURIComponent(branchId)}/integrations/pos/review/${encodeURIComponent(id)}/replay`,
+      { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify({ recipeVersionId }) }, token),
+    copilot: (token: string, branchId: string, day: string, topic: Topic) => request<Copilot>(
+      '/v1/ai/copilot/query', { method: 'POST', body: JSON.stringify({ branchId, day, topic }) }, token),
+    recipeSuggestion: (token: string, branchId: string, menuItemId: string, text: string) => request<RecipeSuggestion>(
+      '/v1/ai/recipes/suggest', { method: 'POST', body: JSON.stringify({ branchId, menuItemId, text }) }, token),
+    notificationDevice: (auth: string, branchId: string) =>
+      request<{ enabled: boolean; registered: boolean }>(`/v1/branches/${encodeURIComponent(branchId)}/notification-device`, {}, auth),
+    saveNotificationDevice: (auth: string, branchId: string, platform: 'ios' | 'android', token: string) =>
+      request<{ enabled: boolean; registered: boolean }>(`/v1/branches/${encodeURIComponent(branchId)}/notification-device`,
+        { method: 'PUT', body: JSON.stringify({ platform, token }) }, auth),
+    removeNotificationDevice: (auth: string, branchId: string) =>
+      request<{ enabled: boolean; registered: boolean }>(`/v1/branches/${encodeURIComponent(branchId)}/notification-device`,
+        { method: 'DELETE' }, auth),
+    billingWorkspace: (token: string, branchId: string) => request<BillingWorkspace>(`/v1/branches/${encodeURIComponent(branchId)}/billing`, {}, token),
+    billingBill: (token: string, id: string) => request<BillingBill>(`/v1/bills/${encodeURIComponent(id)}`, {}, token),
+    billingReceipt: (token: string, id: string) => request<Receipt>(`/v1/bills/${encodeURIComponent(id)}/receipt`, {}, token),
+    billingReport: (token: string, branchId: string, day: string, shiftId?: string) => {
+      const query = new URLSearchParams({ day });
+
+      if (shiftId) query.set('shiftId', shiftId);
+
+      return request<Reconciliation>(`/v1/branches/${encodeURIComponent(branchId)}/end-of-day/reconciliation?${query}`, {}, token);
+    },
+    billingCommand: (token: string, path: string, key: string, body?: BillingBody) => request<{ id?: string; status?: string; reference?: string }>(
+      `/v1/${path}`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: body ? JSON.stringify(body) : undefined }, token),
     login: (email: string, password: string) => request<LoginData>('/v1/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
     logout: (token: string) => request<{ revoked: boolean }>('/v1/auth/logout', { method: 'POST' }, token),
     me: async (token: string) => (await request<{ user: SessionUser }>('/v1/auth/me', {}, token)).user,

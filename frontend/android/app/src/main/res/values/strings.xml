@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Luminex</string>
+    <string name="title_activity_main">Luminex</string>
+    <string name="package_name">vn.luminex.operations</string>
+    <string name="custom_url_scheme">vn.luminex.operations</string>
+</resources>

@@ -737,13 +737,23 @@ POST /api/v1/service-sessions/:id/bills
 GET  /api/v1/bills/:id
 POST /api/v1/bills/:id/review
 POST /api/v1/bills/:id/apply-discount
+POST /api/v1/bills/:id/approve-discount
+POST /api/v1/branches/:id/billing-policy
 POST /api/v1/bills/:id/split
 POST /api/v1/bills/:id/void
 ```
 
 ### Rules
 
-- Bill snapshot item price, tax, service charge, discount và source order line.
+- Bill snapshot giữ item, giá đã lưu trên order, thuế, phí, giảm giá và ID dòng
+  nguồn. Lập bill khi các phiếu đã được xử lý xong. Dòng đã phục vụ được tính tiền;
+  phiếu bị từ chối hoặc hủy giữ trong lịch sử. Sau khi lập bill, yêu cầu gọi thêm
+  bị khóa tới khi quản lý hủy bill chưa thu. Bàn có món tính phí chỉ được đóng sau
+  khi thu đủ.
+- Luồng hiện hỗ trợ VND nguyên. Trừ giảm giá trước, tính phí phục vụ trên tiền
+  món sau giảm, sau đó tính thuế trên tiền món sau giảm cộng phí. Làm tròn từng
+  khoản đến VND gần nhất. Mức thuế, phí và hạn mức giảm giá mặc định là 0 cho đến
+  khi quản lý cấu hình chi nhánh. Cần xác nhận chính sách thực tế trước pilot.
 - Split theo item/guest/equal/custom phải bảo toàn tổng và không tạo orphan line.
 - Discount vượt threshold cần Manager approval; paid bill không PATCH trực tiếp.
 - Void/refund là compensating financial event, có original reference, reason và audit.
@@ -763,7 +773,8 @@ INITIATED → PENDING → SUCCEEDED
 POST /api/v1/bills/:id/payments
 POST /api/v1/payments/:id/cancel
 POST /api/v1/payments/:id/refund
-POST /api/v1/payments/webhooks/:provider
+POST /api/v1/payments/webhooks/gateway
+GET  /api/v1/bills/:id/receipt
 GET  /api/v1/branches/:id/end-of-day/reconciliation
 POST /api/v1/branches/:id/end-of-day/close
 ```
@@ -773,8 +784,13 @@ POST /api/v1/branches/:id/end-of-day/close
 - Cash/card/transfer/e-wallet dùng provider adapter và external reference.
 - Webhook/retry cùng reference không double-post; timeout giữ `PENDING` để reconcile.
 - Payment details/token không ghi log; receipt chỉ gửi channel đã consent/config.
-- Branch close yêu cầu reconcile unpaid/void/refund và payment totals; close không
-  xóa hoặc sửa lịch sử.
+- Đối soát theo ngày địa phương của chi nhánh và tùy chọn theo ca. Giao dịch được
+  ghi vào ngày khởi tạo và tự gắn ca khi chi nhánh có đúng một ca đang mở trong
+  khung giờ đó. Thu ngân nhập số thực thu theo phương thức; quản lý xác nhận và ghi lý do nếu có chênh lệch.
+  Chốt kỳ khóa thu/hoàn mới trong phạm vi kỳ, yêu cầu xử lý bàn chưa lập bill, bill
+  chưa thu và giao dịch đang chờ. Kết quả chốt lưu snapshot để tra cứu lại.
+- Biên nhận nội bộ được cấp một lần khi bill đã thu đủ, có quyền đọc theo chi
+  nhánh. Thu ngân có thể in hoặc lưu PDF qua trình duyệt.
 
 ## F-24 Staff, Shift & Operational Assignment
 

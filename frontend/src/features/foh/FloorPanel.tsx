@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { createApiClient, FloorBoard, FloorTable, MasterDataOverview, SessionOrder } from '../../lib/api';
 
 type Props = { api: ReturnType<typeof createApiClient>; token: string; branchId: string };
@@ -16,6 +16,8 @@ export function FloorPanel({ api, token, branchId }: Props) {
   const [stale, setStale] = useState(false);
   const [menu, setMenu] = useState<MasterDataOverview | null>(null);
   const [draft, setDraft] = useState<SessionOrder | null>(null);
+  const checkoutKeys = useRef(new Map<string, string>());
+  const [checkout, setCheckout] = useState('');
   const [qrLink, setQrLink] = useState('');
   const [holdMinutes, setHoldMinutes] = useState(10);
   const [transferTargets, setTransferTargets] = useState<Record<string, string>>({});
@@ -100,6 +102,7 @@ export function FloorPanel({ api, token, branchId }: Props) {
   return <section className="floor-panel panel" aria-labelledby="floor-title">
     <div className="section-heading"><div><h1 id="floor-title">Bàn &amp; vệ sinh</h1></div><button className="button button-secondary" onClick={() => void refresh()}>Cập nhật</button></div>
     <p className="section-lede" aria-live="polite">{stale ? 'Dữ liệu có thể đã cũ. Vui lòng thử lại.' : board ? `Cập nhật lúc ${new Date(board.asOf).toLocaleTimeString('vi-VN')}` : 'Đang tải trạng thái bàn…'}</p>
+    {checkout && <p role="status">{checkout}</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="floor-inputs"><label className="floor-party">Số khách bàn mới<input type="number" min="1" max="30" value={partySize} onChange={(event) => setPartySize(Number(event.target.value))} /></label><label className="floor-party">Giữ bàn (phút)<input type="number" min="1" max="30" value={holdMinutes} onChange={(event) => setHoldMinutes(Number(event.target.value))} /></label></div>
     <div className="floor-grid">{board?.tables.map((table) => {
@@ -112,6 +115,13 @@ export function FloorPanel({ api, token, branchId }: Props) {
         {table.status === 'READY' && <><button disabled={busyId === table.id || partySize < 1 || partySize > table.capacity} onClick={() => void run(table.id, async () => { await api.seatTable(token, { branchId, tableId: table.id, partySize, sourceType: 'WALK_IN' }); })}>Xếp khách tại chỗ</button><button disabled={busyId === table.id || partySize < 1 || partySize > table.capacity || holdMinutes < 1 || holdMinutes > 30} onClick={() => void run(table.id, async () => { await api.holdTable(token, { branchId, tableId: table.id, partySize, minutes: holdMinutes }); })}>Giữ bàn {holdMinutes} phút</button></>}
         {table.status === 'HELD' && <button disabled={busyId === table.id || partySize < 1 || partySize > table.capacity} onClick={() => void run(table.id, async () => { await api.seatTable(token, { branchId, tableId: table.id, partySize, sourceType: 'WALK_IN' }); })}>Xếp khách (bàn đang giữ)</button>}
         <button disabled={busyId === table.id} onClick={() => void issueQr(table.id)}>Tạo link QR bàn</button>
+        {session && <button disabled={Boolean(busyId)} onClick={() => void run(table.id, async () => {
+          const key = checkoutKeys.current.get(session.id) ?? crypto.randomUUID();
+          checkoutKeys.current.set(session.id, key);
+          await api.billingCommand(token, `service-sessions/${session.id}/payment-request`, key);
+          checkoutKeys.current.delete(session.id);
+          setCheckout(`Đã chuyển bill bàn ${table.label} sang thu ngân.`);
+        })}>Yêu cầu tính tiền</button>}
         {session && <button disabled={busyId === table.id} onClick={() => void run(table.id, async () => { await api.vacateSession(token, session.id); })}>Khách rời bàn</button>}
         {session && <label className="floor-party">Chuyển sang bàn<select value={transferTargets[session.id] ?? ''} onChange={(event) => setTransferTargets((current) => ({ ...current, [session.id]: event.target.value }))}><option value="">Chọn bàn trống</option>{board.tables.filter((candidate) => candidate.status === 'READY' && candidate.capacity >= session.partySize).map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.label} · {candidate.capacity} chỗ</option>)}</select><button disabled={!transferTargets[session.id] || busyId === table.id} onClick={() => void run(table.id, async () => { await api.transferSession(token, session.id, transferTargets[session.id]); })}>Chuyển bàn</button></label>}
         {session && <label className="floor-party">Thêm món<select value="" disabled={Boolean(busyId)}

@@ -72,3 +72,21 @@ Operators can inspect `notification_events.status`, `attempts`,
 unconfirmed events move to `FAILED`. The inbox and station ticket remain
 available throughout. Device confirmation requires a configured gateway that
 verifies receipt for the target recipients.
+
+## Thanh toán ngoài qua gateway · F-23
+
+Backend cần `PAYMENT_GATEWAY_SECRET` riêng (ít nhất 32 ký tự). Thu ngân
+đăng ký giao dịch thẻ/chuyển khoản/ví với mã duy nhất từ thiết bị hoặc gateway.
+Gateway gọi `POST /api/v1/payments/webhooks/gateway` với JSON gồm `eventId`,
+`resource` (`payment` hoặc `refund`), `reference`, `amount` (VND nguyên),
+`state` và `timestamp` (Unix giây). Header `X-Payment-Signature` là HMAC-SHA256
+dạng hex chữ thường của UTF-8 `JSON.stringify([eventId, resource, reference,
+amount, state, timestamp])`. Cửa sổ chấp nhận là năm phút. Khi retry, giữ id và
+nội dung giao dịch, làm mới timestamp và chữ ký. Gateway dùng `SUCCEEDED`,
+`FAILED` hoặc `CANCELLED` cho payment, và `SUCCEEDED` hoặc `FAILED` cho refund.
+Mã hoàn do Luminex cấp khi thu ngân tạo yêu cầu; dùng mã này khi đối chiếu giao
+dịch hoàn trên thiết bị. Lỗi mạng hoặc thiếu xác nhận giữ trạng thái chờ. Không
+gửi số thẻ, thông tin chủ thẻ hoặc dữ liệu cá nhân trong webhook.
+
+Đây là hợp đồng dành cho gateway do đơn vị vận hành kết nối. Máy thanh toán,
+quy trình settlement và việc lưu biên nhận pháp lý phụ thuộc cấu hình triển khai.
