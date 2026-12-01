@@ -2,6 +2,8 @@ import 'dotenv/config';
 import { createPool } from './pool.js';
 import { hashPassword } from '../security/password.js';
 
+if (process.env.NODE_ENV === 'production') throw new Error('Demo seed is disabled in production');
+
 const databaseUrl = process.env.DATABASE_URL;
 
 if (!databaseUrl) throw new Error('DATABASE_URL is required for db:seed');
