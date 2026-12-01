@@ -436,3 +436,19 @@ body { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inse
 .guest-page { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
 
 @media (max-width: 760px) { .main-content { padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right)); } }
+
+.auth-page { min-height: 100dvh; padding: clamp(16px, 5vw, 32px); }
+.auth-card { border-radius: 14px; padding: clamp(20px, 6vw, 36px); backdrop-filter: none; }
+.auth-card h1 { margin: 22px 0 8px; font-size: clamp(1.5rem, 5.5vw, 2rem); }
+.auth-intro, .auth-help { color: var(--soft); line-height: 1.5; }
+.auth-intro { margin: 0 0 20px; }
+.auth-help { margin: 24px 0 0; padding-top: 16px; border-top: 1px solid var(--line); }
+.auth-card .login-form { gap: 8px; }
+.auth-card input { width: 100%; min-height: 48px; margin-bottom: 8px; font-size: 1rem; }
+.auth-card label { color: var(--soft); font-size: 1rem; font-weight: 700; }
+.auth-password-label { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.auth-password-toggle { min-height: 44px; padding-inline: 4px; border: 0; background: none; color: var(--teal); }
+.auth-feedback { color: var(--teal); line-height: 1.5; }
+.auth-card .form-error { font-size: 1rem; }
+.workspace-identity { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.workspace-identity span { color: var(--soft); }

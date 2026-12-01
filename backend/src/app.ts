@@ -60,7 +60,11 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
 
   app.register(cors, { origin: options.corsOrigins ?? true });
   registerHttpHardening(app);
-  app.register(fastifyJwt, { secret: jwtSecret });
+  app.register(fastifyJwt, {
+    secret: jwtSecret,
+    sign: { expiresIn: '12h' },
+    verify: { maxAge: '12h' }
+  });
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof AppError) {
@@ -84,18 +88,18 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   async function authenticate(request: FastifyRequest, _reply: FastifyReply): Promise<void> {
     try {
       await request.jwtVerify<JwtPayload>();
-      // SAFETY: @fastify/jwt verifies the signature and the route only signs JwtPayload values.
-      const payload = request.user as JwtPayload;
-      assert(payload.sub && payload.sid, 'UNAUTHENTICATED', 'Authentication required', 401);
-      assert(!(await repository.isSessionRevoked(payload.sid)), 'SESSION_REVOKED', 'Session is no longer active', 401);
-      const currentActor = await repository.findActor(payload.sub);
-      assert(currentActor, 'UNAUTHENTICATED', 'Authentication required', 401);
-      request.actor = currentActor;
-      request.sessionId = payload.sid;
-    } catch (error) {
-      if (error instanceof AppError) throw error;
+    } catch {
       throw new AppError('UNAUTHENTICATED', 'Authentication required', 401);
     }
+
+    // SAFETY: The verified JWT contains the claims signed by the login endpoint.
+    const payload = request.user as JwtPayload;
+    assert(payload.sub && payload.sid, 'UNAUTHENTICATED', 'Authentication required', 401);
+    assert(!(await repository.isSessionRevoked(payload.sid)), 'SESSION_REVOKED', 'Session is no longer active', 401);
+    const currentActor = await repository.findActor(payload.sub);
+    assert(currentActor, 'UNAUTHENTICATED', 'Authentication required', 401);
+    request.actor = currentActor;
+    request.sessionId = payload.sid;
   }
 
   // System & Health endpoints

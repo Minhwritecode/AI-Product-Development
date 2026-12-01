@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
+import { createMemoryRepository } from './platform/memory-repository.js';
 
 describe('health endpoints', () => {
   it('returns a healthy response', async () => {
@@ -43,6 +44,33 @@ describe('health endpoints', () => {
     const afterLogout = await app.inject({ method: 'GET', url: '/api/v1/setup/overview', headers: { authorization: `Bearer ${token}` } });
     expect(afterLogout.statusCode).toBe(401);
     await app.close();
+  });
+
+  it('expires staff tokens and reports a repository failure separately from a rejected session', async () => {
+    const repository = createMemoryRepository();
+    const app = buildApp({ repository: { ...repository, isSessionRevoked: async () => { throw new Error('Database unavailable'); } } });
+
+    try {
+      const login = await app.inject({
+        method: 'POST', url: '/api/v1/auth/login',
+        payload: { email: 'admin@luminex.local', password: 'luminex-demo' }
+      });
+
+      expect(login.statusCode).toBe(200);
+      expect(login.headers['cache-control']).toBe('no-store');
+      const token = String(login.json().data.token);
+
+      const claims = app.jwt.decode<{ exp: number; iat: number }>(token);
+      expect((claims?.exp ?? 0) - (claims?.iat ?? 0)).toBe(12 * 60 * 60);
+      const unavailable = await app.inject({ url: '/api/v1/auth/me', headers: { authorization: `Bearer ${token}` } });
+      expect(unavailable.statusCode).toBe(500);
+
+      const expired = app.jwt.sign({ sub: 'usr_owner', sid: 'sess_old', iat: Math.floor(Date.now() / 1000) - 13 * 60 * 60 });
+      const rejected = await app.inject({ url: '/api/v1/auth/me', headers: { authorization: `Bearer ${expired}` } });
+      expect(rejected.statusCode).toBe(401);
+    } finally {
+      await app.close();
+    }
   });
 
   it('enforces branch scope on setup mutations', async () => {
