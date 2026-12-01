@@ -419,7 +419,8 @@ function App() {
         {activeView === 'dashboard' && <BohDashboardPanel api={api} token={token} branchIds={[branch.id]} branches={branches.filter((item) => hasPermission(user.branchAccess?.[item.id] ?? user, 'dashboard:read'))} onError={setError} />}
         {activeView === 'people' && <StaffOperationsPanel token={token} branchId={branch.id} onNotice={setNotice} onError={setError} />}
         {activeView === 'master' && <MasterDataPanel token={token} branchId={branch.id} onNotice={setNotice} onError={setError} />}
-        {activeView === 'boh' && <BohInventoryPanel api={api} token={token} branchId={branch.id} timezone={branch.timezone} permissions={access.permissions} onNotice={setNotice} onError={setError} />}
+        {activeView === 'boh' && <BohInventoryPanel api={api} token={token} branchId={branch.id} timezone={branch.timezone} permissions={access.permissions}
+          actorId={user.id} roles={access.roles} onNotice={setNotice} onError={setError} />}
         {activeView === 'setup' && setupFailed && <section className="panel data-panel" role="alert">
           <p>Chưa tải được cấu hình chi nhánh.</p>
           <button className="button button-secondary" onClick={() => setSetupRetry((count) => count + 1)}>Thử lại</button>

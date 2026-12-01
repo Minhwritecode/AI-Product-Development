@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useMemo, useState } from 'react';
 import type { BohWorkspace, MasterDataOverview, createApiClient } from '../../lib/api';
+import { StockAdjustmentsPanel } from './StockAdjustmentsPanel';
 
 type Api = ReturnType<typeof createApiClient>;
 
@@ -9,6 +10,8 @@ type Props = {
   branchId: string;
   timezone: string;
   permissions: string[];
+  actorId: string;
+  roles: string[];
   onNotice: (message: string) => void;
   onError: (message: string) => void;
 };
@@ -23,7 +26,7 @@ const money = (value: number) => new Intl.NumberFormat('vi-VN', {
   maximumFractionDigits: 0
 }).format(value);
 
-export function BohInventoryPanel({ api, token, branchId, timezone, permissions, onNotice, onError }: Props) {
+export function BohInventoryPanel({ api, token, branchId, timezone, permissions, actorId, roles, onNotice, onError }: Props) {
   const [data, setData] = useState<BohWorkspace | null>(null);
   const [master, setMaster] = useState<MasterDataOverview | null>(null);
   const [tab, setTab] = useState<Tab>('procurement');
@@ -281,6 +284,9 @@ export function BohInventoryPanel({ api, token, branchId, timezone, permissions,
 
       {tab === 'control' && (
         <div className="workspace-grid">
+          {roles.some((role) => ['OWNER', 'ADMIN', 'WAREHOUSE', 'MANAGER'].includes(role)) &&
+            <StockAdjustmentsPanel api={api} token={token} branchId={branchId} actorId={actorId} roles={roles}
+              ledger={data.ledger} locations={data.stockLocations ?? []} ingredients={master.ingredients} reloadInventory={load} />}
           <section className="panel data-panel">
             <span className="micro-label">DAILY COUNT</span>
             <h2>Kiểm kê cuối ngày</h2>

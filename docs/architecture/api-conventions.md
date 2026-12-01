@@ -140,6 +140,19 @@ gán lại chủ sở hữu trước khi xuất hoặc nhập hàng.
 
 ## Đơn vị tồn kho và nhận hàng
 
+`GET /api/v1/stock-adjustments?branchId=…` trả phiếu trong phạm vi kho của người
+dùng. `POST /api/v1/stock-adjustments` tạo bản nháp với `branchId`,
+`sourceEventId`, `kind`, `reason` và mã chứng từ hoặc ghi chú `evidence` nếu có.
+`ADJUSTMENT` cần thêm `direction` (`INCREASE` hoặc `DECREASE`), `quantity` và
+`unit`. `REVERSAL` đảo toàn bộ số lượng của bút toán nguồn.
+
+Các lệnh `/submit`, `/approve`, `/reject` và `/post` đặt sau ID phiếu.
+Người tạo cần người khác duyệt mọi phiếu. Điều chỉnh kho trung tâm cần Owner
+hoặc Admin duyệt. Từ chối cần lý do. Chỉ `/post` cập nhật tồn kho và thêm bút
+toán liên kết nguồn. Bút toán đã đảo, tồn âm và số dư cần đối soát trả xung
+đột. Phiếu nhập và chuyển hàng gốc vẫn dùng ID và lịch sử ban đầu. Lệnh ghi
+yêu cầu `Idempotency-Key`.
+
 PO giữ số lượng theo đơn vị đặt với nhà cung cấp. Kho có thể xác nhận bằng
 đơn vị mua, đơn vị tồn hoặc một đơn vị cùng chiều đo trong danh mục. API quy
 đổi phần đạt, hỏng và từ chối trước khi so với số lượng còn lại trên PO. Chỉ

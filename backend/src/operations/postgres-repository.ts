@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
-import { AppError, assert, assertBranchScope, assertPermission } from '../platform/errors.js';
+import { AppError, assert, assertBranchScope, assertPermission, branchAccess } from '../platform/errors.js';
 import type { Actor, RoleCode } from '../platform/types.js';
 import type {
   CreateAssignmentInput, CreateCategoryInput, CreateIngredientInput, CreateMenuItemInput, CreateMenuVersionInput, CreateModifierGroupInput, CreateRecipeInput, CreateStationAssignmentInput,
@@ -9,13 +9,22 @@ import type {
   RecipeVersion, Shift, ShiftAssignment, StaffProfile, StaffWorkspace, Supplier, SetMenuItemAllergensInput, SetMenuItemAvailabilityInput, StationAssignment, UnitDefinition, Allergen, BohWorkspace, CreateDailyCountInput, CreatePurchaseOrderInput, CreateStockRequestInput, CreateWastageInput, DailyCount, GoodsReceipt, PurchaseOrder, StockRequest, WastageRecord, StockBalance, StockLedgerEntry, ConfirmGoodsReceiptInput, DashboardFilters, DashboardReport
 } from './types.js';
 import { buildDashboardReport } from './reporting.js';
+import type { CreateStockAdjustmentInput, StockAdjustment, StockAdjustmentCommand } from './types.js';
 
 type Executor = Pick<pg.Pool, 'query'>;
 
 type NumericRow = string | number;
 
 type InventoryCommandInput = CreatePurchaseOrderInput | ConfirmGoodsReceiptInput | CreateStockRequestInput
-  | CreateDailyCountInput | CreateWastageInput | { id: string; reason?: string } | string;
+  | CreateDailyCountInput | CreateWastageInput | CreateStockAdjustmentInput | { id: string; reason?: string } | string;
+
+type AdjustmentSource = { id: string; location_id: string; ingredient_id: string; stock_unit: string; quantity: string; kind: 'BRANCH' | 'WAREHOUSE' };
+
+type AdjustmentRow = {
+  id: string; branch_id: string; source_event_id: string; kind: StockAdjustment['kind']; quantity_delta: string;
+  unit: string; reason: string; evidence: string | null; review_reason: string | null; created_by: string;
+  status: StockAdjustment['status']; posted_event_id: string | null;
+};
 
 type NotificationPayload = { label?: string; staffId?: string; priority?: string; status?: string; escalationLevel?: number };
 
@@ -43,8 +52,8 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
     }
   }
 
-  async function audit(executor: Executor, actor: Actor, requestId: string, action: string, type: string, id: string, branchId?: string) {
-    await executor.query('INSERT INTO audit_logs (branch_id, actor_id, action, entity_type, entity_id, request_id) VALUES ($1, $2, $3, $4, $5, $6)', [branchId ?? null, actor.id, action, type, id, requestId]);
+  async function audit(executor: Executor, actor: Actor, requestId: string, action: string, type: string, id: string, branchId?: string, reason?: string) {
+    await executor.query('INSERT INTO audit_logs (branch_id, actor_id, action, entity_type, entity_id, request_id, reason) VALUES ($1, $2, $3, $4, $5, $6, $7)', [branchId ?? null, actor.id, action, type, id, requestId, reason ?? null]);
   }
 
   async function notification(executor: Executor, branchId: string, eventType: string, entityType: string, entityId: string, payload: NotificationPayload = {}) {
@@ -137,12 +146,13 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
 
   async function moveStock(executor: Executor, input: {
     locationId: string; ingredientId: string; quantity: string; unit: string; actorId: string;
-    event: 'GOODS_RECEIPT_CONFIRMED' | 'STOCK_SHIPPED' | 'STOCK_RECEIVED'; sourceId: string; key: string;
+    event: 'GOODS_RECEIPT_CONFIRMED' | 'STOCK_SHIPPED' | 'STOCK_RECEIVED' | 'STOCK_ADJUSTMENT' | 'STOCK_REVERSAL';
+    sourceId: string; key: string; correction?: { sourceEventId: string; direction: 'INCREASE' | 'DECREASE' };
   }) {
-    const { locationId, ingredientId, quantity, unit, actorId, event, sourceId, key } = input;
-    const shipped = event === 'STOCK_SHIPPED';
+    const { locationId, ingredientId, quantity, unit, actorId, event, sourceId, key, correction } = input;
+    const subtract = event === 'STOCK_SHIPPED' || correction?.direction === 'DECREASE';
 
-    const balance = await executor.query(shipped
+    const balance = await executor.query(subtract
       ? `UPDATE stock_balances SET quantity = quantity - $3::numeric, updated_at = now()
          WHERE location_id = $1 AND ingredient_id = $2 AND unit = $4
            AND NOT reconciliation_required AND quantity >= $3::numeric`
@@ -155,13 +165,53 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
     );
 
     assert(balance.rowCount, 'STOCK_UNAVAILABLE', 'Thiếu tồn hoặc số dư cần đối soát đơn vị', 409);
+    const eventId = `ledger_${randomUUID()}`;
+    const sourceType = correction ? 'STOCK_ADJUSTMENT' : event === 'GOODS_RECEIPT_CONFIRMED' ? 'GOODS_RECEIPT' : 'STOCK_REQUEST';
     await executor.query(
       `INSERT INTO inventory_ledger
-       (id, location_id, ingredient_id, quantity_delta, unit, event_type, source_type, source_id, idempotency_key, actor_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [`ledger_${randomUUID()}`, locationId, ingredientId, shipped ? '-' + quantity : quantity, unit, event,
-        event === 'GOODS_RECEIPT_CONFIRMED' ? 'GOODS_RECEIPT' : 'STOCK_REQUEST', sourceId, `${key}:${ingredientId}`, actorId]
+       (id, location_id, ingredient_id, quantity_delta, unit, event_type, source_type, source_id, idempotency_key, actor_id, source_event_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      [eventId, locationId, ingredientId, subtract ? '-' + quantity : quantity, unit, event,
+        sourceType, sourceId, `${key}:${ingredientId}`, actorId, correction?.sourceEventId ?? null]
     );
+
+    return eventId;
+  }
+
+  function authorizeCorrection(actor: Actor, branch: string, kind: AdjustmentSource['kind'], reviewing = false) {
+    const roles = branchAccess(actor, branch).roles;
+    const localRole = kind === 'BRANCH' ? 'MANAGER' : 'WAREHOUSE';
+    assert(roles.includes('OWNER') || roles.includes('ADMIN') ||
+      ((!reviewing || kind === 'BRANCH') && roles.includes(localRole)),
+    'FORBIDDEN', 'Cần quyền điều chỉnh tồn tại vị trí này', 403);
+  }
+
+  async function adjustmentSource(client: pg.PoolClient, branch: string, id: string, posting = false) {
+    const found = await client.query<AdjustmentSource>(
+      `SELECT l.id, l.location_id, l.ingredient_id, i.stock_unit, sl.kind,
+              round(l.quantity_delta * inventory_stock_factor(i.id,l.unit),6)::text AS quantity
+       FROM inventory_ledger l JOIN stock_locations sl ON sl.id=l.location_id
+       JOIN branches b ON b.id=$1 AND b.restaurant_id=sl.restaurant_id AND b.status='ACTIVE'
+       JOIN ingredients i ON i.id=l.ingredient_id AND i.restaurant_id=b.restaurant_id
+       WHERE l.id=$2 AND sl.status='ACTIVE' AND (sl.kind='WAREHOUSE' OR sl.branch_id=b.id)
+         AND l.event_type <> 'STOCK_REVERSAL' ${posting ? 'FOR UPDATE OF l' : ''}`, [branch, id]
+    );
+
+    const source = found.rows[0];
+    assert(source, 'NOT_FOUND', 'Không tìm thấy bút toán nguồn trong phạm vi kho', 404);
+    assert(source.quantity && Number(source.quantity) !== 0 && Math.abs(Number(source.quantity)) < 1e12,
+      'CONFLICT', 'Bút toán nguồn cần đối soát đơn vị', 409);
+
+    return source;
+  }
+
+  function mapAdjustment(row: AdjustmentRow, source: Pick<AdjustmentSource, 'location_id' | 'ingredient_id'>): StockAdjustment {
+    return {
+      id: row.id, branchId: row.branch_id, sourceEventId: row.source_event_id, locationId: source.location_id,
+      ingredientId: source.ingredient_id, kind: row.kind, quantityDelta: Number(row.quantity_delta), unit: row.unit,
+      reason: row.reason, evidence: row.evidence ?? undefined, reviewReason: row.review_reason ?? undefined,
+      createdBy: row.created_by, status: row.status, postedEventId: row.posted_event_id ?? undefined
+    };
   }
 
   function mapStaff(row: { id: string; branch_id: string; display_name: string; email: string; status: StaffProfile['status']; station_codes: string[]; role_codes: RoleCode[] }): StaffProfile {
@@ -744,6 +794,112 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
  const updated = await client.query('SELECT id, from_location_id, to_location_id, status, reason, created_at, updated_at FROM stock_requests WHERE id = $1', [request.id]); const updatedLines = await client.query('SELECT ingredient_id, requested_quantity, approved_quantity, shipped_quantity, received_quantity, unit FROM stock_request_lines WHERE stock_request_id = $1', [request.id]); const response: StockRequest = { id: updated.rows[0].id, fromLocationId: updated.rows[0].from_location_id, toLocationId: updated.rows[0].to_location_id, status: updated.rows[0].status, reason: updated.rows[0].reason, lines: updatedLines.rows.map((line) => ({ ingredientId: line.ingredient_id, requestedQuantity: Number(line.requested_quantity), approvedQuantity: line.approved_quantity === null ? undefined : Number(line.approved_quantity), shippedQuantity: line.shipped_quantity === null ? undefined : Number(line.shipped_quantity), receivedQuantity: line.received_quantity === null ? undefined : Number(line.received_quantity), unit: line.unit })), createdAt: updated.rows[0].created_at, updatedAt: updated.rows[0].updated_at }; await audit(client, actor, requestIdId, `STOCK_REQUEST_${command.toUpperCase()}`, 'STOCK_REQUEST', request.id, destination.branch_id); await remember(client, actor, input.idempotencyKey, `STOCK_REQUEST_${command.toUpperCase()}`, response, { id: requestIdId, reason: input.reason });
 
  return response; });
+    },
+    async listStockAdjustments(actor, branchId) {
+      assertPermission(actor, 'boh:read', branchId);
+      const roles = branchAccess(actor, branchId).roles;
+      assert(roles.some((role) => ['OWNER', 'ADMIN', 'WAREHOUSE', 'MANAGER'].includes(role)), 'FORBIDDEN', 'Cần quyền xem điều chỉnh tồn', 403);
+
+      const rows = await pool.query<AdjustmentRow & AdjustmentSource>(
+        `SELECT a.*,l.location_id,l.ingredient_id FROM stock_adjustments a
+         JOIN inventory_ledger l ON l.id=a.source_event_id JOIN stock_locations sl ON sl.id=l.location_id
+         WHERE a.branch_id=$1 AND (($2::boolean AND sl.kind='WAREHOUSE') OR ($3::boolean AND sl.kind='BRANCH'))
+         ORDER BY a.created_at DESC,a.id LIMIT 100`,
+        [branchId, roles.some((role) => ['OWNER', 'ADMIN', 'WAREHOUSE'].includes(role)),
+          roles.some((role) => ['OWNER', 'ADMIN', 'MANAGER'].includes(role))]
+      );
+
+      return rows.rows.map((row) => mapAdjustment(row, row));
+    },
+    async createStockAdjustment(actor, input, requestId, key) {
+      assertPermission(actor, 'boh:read', input.branchId);
+
+      return transaction(async (client) => {
+        const source = await adjustmentSource(client, input.branchId, input.sourceEventId);
+        authorizeCorrection(actor, input.branchId, source.kind);
+        const saved = await replay<StockAdjustment>(client, actor, key, 'STOCK_ADJUSTMENT_CREATE', input);
+
+        if (saved) return saved;
+
+        const id = `adjustment_${randomUUID()}`;
+        let delta = source.quantity.startsWith('-') ? source.quantity.slice(1) : '-' + source.quantity;
+
+        if (input.kind === 'ADJUSTMENT') {
+          const measure = await stockMeasure(client, await branchRestaurant(client, input.branchId), source.ingredient_id, input.unit);
+          const quantity = await stockQuantity(client, input.quantity, measure.factor);
+          delta = input.direction === 'DECREASE' ? '-' + quantity : quantity;
+        }
+
+        const row = await client.query<AdjustmentRow>(
+          `INSERT INTO stock_adjustments(id,branch_id,source_event_id,kind,quantity_delta,unit,reason,evidence,created_by)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+          [id, input.branchId, source.id, input.kind, delta, source.stock_unit, input.reason, input.evidence ?? null, actor.id]
+        );
+
+        const response = mapAdjustment(row.rows[0], source);
+        await audit(client, actor, requestId, 'STOCK_ADJUSTMENT_DRAFTED', 'STOCK_ADJUSTMENT', id, input.branchId, input.reason);
+        await remember(client, actor, key, 'STOCK_ADJUSTMENT_CREATE', response, input);
+
+        return response;
+      });
+    },
+    async commandStockAdjustment(actor, id, action, reason, requestId, key) {
+      const review = action === 'approve' || action === 'reject';
+
+      const transitions: Record<StockAdjustmentCommand, { from: StockAdjustment['status']; to: StockAdjustment['status'] }> = {
+        submit: { from: 'DRAFT', to: 'SUBMITTED' }, approve: { from: 'SUBMITTED', to: 'APPROVED' },
+        reject: { from: 'SUBMITTED', to: 'REJECTED' }, post: { from: 'APPROVED', to: 'POSTED' }
+      };
+
+      const command = 'STOCK_ADJUSTMENT_' + action.toUpperCase();
+      const input = { id, reason };
+
+      return transaction(async (client) => {
+        const record = await client.query<AdjustmentRow>('SELECT * FROM stock_adjustments WHERE id=$1 FOR UPDATE', [id]);
+        const current = record.rows[0];
+        assert(current, 'NOT_FOUND', 'Không tìm thấy điều chỉnh tồn', 404);
+        assertPermission(actor, 'boh:read', current.branch_id);
+        const source = await adjustmentSource(client, current.branch_id, current.source_event_id, action === 'post');
+        authorizeCorrection(actor, current.branch_id, source.kind, review);
+        const saved = await replay<StockAdjustment>(client, actor, key, command, input);
+
+        if (saved) return saved;
+
+        assert(current.status === transitions[action].from, 'CONFLICT', 'Điều chỉnh chưa ở trạng thái phù hợp', 409);
+        assert(!review || current.created_by !== actor.id, 'FORBIDDEN', 'Người tạo cần người khác duyệt điều chỉnh', 403);
+        let eventId: string | null = null;
+
+        if (action === 'post') {
+          assert(source.stock_unit === current.unit, 'CONFLICT', 'Đơn vị tồn đã thay đổi, cần lập yêu cầu mới', 409);
+
+          if (current.kind === 'REVERSAL') {
+            const expected = source.quantity.startsWith('-') ? source.quantity.slice(1) : '-' + source.quantity;
+            assert(expected === current.quantity_delta, 'CONFLICT', 'Số lượng quy đổi nguồn đã thay đổi, cần lập yêu cầu mới', 409);
+            const used = await client.query("SELECT 1 FROM inventory_ledger WHERE source_event_id=$1 AND event_type='STOCK_REVERSAL'", [source.id]);
+            assert(!used.rowCount, 'CONFLICT', 'Bút toán nguồn đã được đảo', 409);
+          }
+
+          const decrease = current.quantity_delta.startsWith('-');
+          eventId = await moveStock(client, {
+            locationId: source.location_id, ingredientId: source.ingredient_id,
+            quantity: decrease ? current.quantity_delta.slice(1) : current.quantity_delta, unit: current.unit,
+            actorId: actor.id, event: current.kind === 'REVERSAL' ? 'STOCK_REVERSAL' : 'STOCK_ADJUSTMENT',
+            sourceId: id, key, correction: { sourceEventId: source.id, direction: decrease ? 'DECREASE' : 'INCREASE' }
+          });
+        }
+
+        const changed = await client.query<AdjustmentRow>(
+          `UPDATE stock_adjustments SET status=$2,updated_at=now(),
+             reviewed_by=COALESCE($3,reviewed_by),review_reason=COALESCE($4,review_reason),posted_event_id=COALESCE($5,posted_event_id)
+           WHERE id=$1 RETURNING *`, [id, transitions[action].to, review ? actor.id : null, review ? reason ?? null : null, eventId]
+        );
+
+        const response = mapAdjustment(changed.rows[0], source);
+        await audit(client, actor, requestId, command, 'STOCK_ADJUSTMENT', id, current.branch_id, reason ?? current.reason);
+        await remember(client, actor, key, command, response, input);
+
+        return response;
+      });
     },
     async createDailyCount(actor, input: CreateDailyCountInput, requestId, idempotencyKey) {
       assertPermission(actor, 'inventory:count', input.branchId);

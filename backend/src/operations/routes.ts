@@ -24,6 +24,7 @@ import type {
   OperationsRepository,
   SetMenuItemAllergensInput,
   SetMenuItemAvailabilityInput,
+  CreateStockAdjustmentInput,
   TaskCommandInput
 } from './types.js';
 
@@ -555,6 +556,52 @@ export function registerOperationsRoutes(
 
     return envelope(await operationsRepository.commandStockRequest(actor(request), request.params.requestId, request.params.command, { reason: body.reason ?? '', idempotencyKey: readIdempotencyKey(request) }), request.id);
   });
+
+  app.get<{ Querystring: { branchId: string } }>('/api/v1/stock-adjustments', {
+    preHandler: authenticate, schema: { querystring: { type: 'object', required: ['branchId'], properties: { branchId: { type: 'string', minLength: 1 } } } }
+  }, async (request, reply) => {
+    assert(operationsRepository.listStockAdjustments, 'NOT_AVAILABLE', 'Điều chỉnh tồn cần PostgreSQL', 503);
+
+    return reply.header('Cache-Control', 'no-store').send(envelope(await operationsRepository.listStockAdjustments(actor(request), request.query.branchId), request.id));
+  });
+
+  app.post<{ Body: CreateStockAdjustmentInput }>('/api/v1/stock-adjustments', {
+    preHandler: authenticate, schema: { body: {
+      type: 'object', additionalProperties: false, required: ['branchId', 'sourceEventId', 'kind', 'reason'],
+      properties: {
+        branchId: { type: 'string', minLength: 1, maxLength: 128 }, sourceEventId: { type: 'string', minLength: 1, maxLength: 128 },
+        kind: { enum: ['ADJUSTMENT', 'REVERSAL'] }, reason: { type: 'string', minLength: 3, maxLength: 200 },
+        direction: { enum: ['INCREASE', 'DECREASE'] }, quantity: { type: 'number', exclusiveMinimum: 0, exclusiveMaximum: 1e12 },
+        unit: { type: 'string', minLength: 1, maxLength: 16 }, evidence: { type: 'string', maxLength: 500 }
+      },
+      oneOf: [
+        { properties: { kind: { const: 'ADJUSTMENT' } }, required: ['direction', 'quantity', 'unit'] },
+        { properties: { kind: { const: 'REVERSAL' } }, not: { anyOf: [{ required: ['direction'] }, { required: ['quantity'] }, { required: ['unit'] }] } }
+      ]
+    } }
+  }, async (request, reply) => {
+    assert(operationsRepository.createStockAdjustment, 'NOT_AVAILABLE', 'Điều chỉnh tồn cần PostgreSQL', 503);
+    const input = { ...request.body, reason: request.body.reason.trim(), evidence: request.body.evidence?.trim() || undefined };
+    assert(input.reason.length >= 3, 'VALIDATION_ERROR', 'Nhập lý do điều chỉnh', 422);
+
+    return reply.code(201).send(envelope(await operationsRepository.createStockAdjustment(actor(request), input, request.id, readIdempotencyKey(request)), request.id));
+  });
+
+  for (const command of ['submit', 'approve', 'reject', 'post'] as const) {
+    app.post<{ Params: { adjustmentId: string }; Body: { reason: string } }>(
+      '/api/v1/stock-adjustments/:adjustmentId/' + command,
+      { preHandler: authenticate, schema: command === 'reject' ? {
+        body: { type: 'object', additionalProperties: false, required: ['reason'], properties: { reason: { type: 'string', minLength: 3, maxLength: 200 } } }
+      } : undefined },
+      async (request) => {
+        assert(operationsRepository.commandStockAdjustment, 'NOT_AVAILABLE', 'Điều chỉnh tồn cần PostgreSQL', 503);
+        const reason = command === 'reject' ? request.body.reason.trim() : undefined;
+        assert(command !== 'reject' || (reason && reason.length >= 3), 'VALIDATION_ERROR', 'Nhập lý do từ chối', 422);
+
+        return envelope(await operationsRepository.commandStockAdjustment(actor(request), request.params.adjustmentId, command, reason, request.id, readIdempotencyKey(request)), request.id);
+      }
+    );
+  }
 
   app.post<{ Body: CreateDailyCountInput }>('/api/v1/daily-counts', { preHandler: authenticate, schema: dailyCountSchema }, async (request, reply) => {
     return reply.code(201).send(envelope(await operationsRepository.createDailyCount(actor(request), readBody<CreateDailyCountInput>(request), request.id, readIdempotencyKey(request)), request.id));

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { expect, it } from 'vitest';
+import type { InjectOptions } from 'fastify';
 import { buildApp } from './app.js';
 import { createPostgresBillingRepository } from './billing/postgres-repository.js';
 import { createPostgresFohRepository } from './foh/postgres-repository.js';
@@ -9,6 +10,88 @@ import { createPostgresRepository } from './platform/postgres-repository.js';
 import { createPostgresStationRepository } from './station/postgres-repository.js';
 
 const databaseUrl = process.env.ACCESS_TEST_DATABASE_URL;
+
+it.skipIf(!databaseUrl)('posts approved compensating entries atomically and refuses duplicated reversal or negative stock', async () => {
+  const pool = new pg.Pool({ connectionString: databaseUrl });
+  const id = randomUUID();
+  const userId = `warehouse_${id}`;
+  const restaurant = `restaurant_${id}`;
+  const branchId = `branch_${id}`;
+  const ingredient = `ingredient_${id}`;
+  const location = `location_${id}`;
+  const source = `event_${id}`;
+  const app = buildApp({ repository: createPostgresRepository(pool), operationsRepository: createPostgresOperationsRepository(pool) });
+
+  try {
+    await pool.query(`INSERT INTO users(id,email,display_name,password_hash) SELECT $1,$2,'Warehouse test',password_hash FROM users WHERE id='usr_owner'`, [userId, `${userId}@luminex.local`]);
+    await pool.query("INSERT INTO user_roles(user_id,role_code) VALUES($1,'WAREHOUSE')", [userId]);
+    await pool.query('INSERT INTO restaurants(id,name) VALUES($1,$1)', [restaurant]);
+    await pool.query('INSERT INTO branches(id,restaurant_id,name,code) VALUES($1,$2,$1,$1)', [branchId, restaurant]);
+    await pool.query("INSERT INTO branch_memberships(user_id,branch_id) VALUES($1,$2),('usr_owner',$2)", [userId, branchId]);
+    await pool.query("INSERT INTO stock_locations(id,kind,label,restaurant_id) VALUES($1,'WAREHOUSE',$1,$2)", [location, restaurant]);
+    await pool.query(`INSERT INTO ingredients(id,restaurant_id,name,purchase_unit,stock_unit,purchase_to_stock,standard_cost)
+      VALUES($1,$2,$1,'kg','g',1000,100)`, [ingredient, restaurant]);
+    await pool.query("INSERT INTO stock_balances(location_id,ingredient_id,quantity,unit) VALUES($1,$2,1200,'g')", [location, ingredient]);
+    await pool.query(`INSERT INTO inventory_ledger(id,location_id,ingredient_id,quantity_delta,unit,event_type,source_type,source_id,actor_id)
+      VALUES($1,$2,$3,1200,'g','GOODS_RECEIPT_CONFIRMED','GOODS_RECEIPT',$1,'usr_owner')`, [source, location, ingredient]);
+
+    async function login(email: string) {
+      const result = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { email, password: 'luminex-demo' } });
+      expect(result.statusCode).toBe(200);
+
+      return { authorization: `Bearer ${String(result.json().data.token)}` };
+    }
+
+    const warehouse = await login(`${userId}@luminex.local`);
+    const owner = await login('admin@luminex.local');
+
+    type Authorization = typeof owner;
+
+    const command = (headers: Authorization, path: string, payload?: InjectOptions['payload'], key = randomUUID()) => app.inject({
+      method: 'POST', url: '/api/v1/stock-adjustments' + path, headers: { ...headers, 'idempotency-key': key }, payload
+    });
+
+    const draft = { branchId, sourceEventId: source, reason: 'Đối soát phiếu nhập' };
+    const balance = async () => Number((await pool.query('SELECT quantity FROM stock_balances WHERE location_id=$1 AND ingredient_id=$2', [location, ingredient])).rows[0].quantity);
+
+    type AdjustmentPayload = { kind: 'REVERSAL' } | { kind: 'ADJUSTMENT'; direction: 'DECREASE'; quantity: number; unit: string };
+
+    const create = async (payload: AdjustmentPayload) => {
+      const response = await command(warehouse, '', { ...draft, ...payload });
+      expect(response.statusCode, response.body).toBe(201);
+
+      return String(response.json().data.id);
+    };
+
+    const first = await create({ kind: 'REVERSAL' });
+    expect((await command(warehouse, `/${first}/submit`)).statusCode).toBe(200);
+    expect((await command(warehouse, `/${first}/approve`)).statusCode).toBe(403);
+    expect((await command(warehouse, `/${first}/post`)).statusCode).toBe(409);
+    expect((await command(owner, `/${first}/approve`)).statusCode).toBe(200);
+    expect(await balance()).toBe(1200);
+    const retry = randomUUID();
+    const posted = await Promise.all([command(warehouse, `/${first}/post`, undefined, retry), command(warehouse, `/${first}/post`, undefined, retry)]);
+    expect(posted.map((response) => response.statusCode), posted[0].body).toEqual([200, 200]);
+    expect(posted[0].json().data).toEqual(posted[1].json().data);
+    expect(await balance()).toBe(0);
+    const events = await pool.query('SELECT quantity_delta::int, source_event_id FROM inventory_ledger WHERE location_id=$1 ORDER BY created_at', [location]);
+    expect(events.rows).toEqual([{ quantity_delta: 1200, source_event_id: null }, { quantity_delta: -1200, source_event_id: source }]);
+
+    const refused: AdjustmentPayload[] = [{ kind: 'REVERSAL' }, { kind: 'ADJUSTMENT', direction: 'DECREASE', quantity: 0.5, unit: 'kg' }];
+
+    for (const payload of refused) {
+      const next = await create(payload);
+      expect((await command(warehouse, `/${next}/submit`)).statusCode).toBe(200);
+      expect((await command(owner, `/${next}/approve`)).statusCode).toBe(200);
+      expect((await command(warehouse, `/${next}/post`)).statusCode).toBe(409);
+    }
+
+    expect(await balance()).toBe(0);
+  } finally {
+    await app.close();
+    await pool.end();
+  }
+}, 15_000);
 
 it.skipIf(!databaseUrl)('validates local reservation availability, scopes rescheduling and records one audit event per retry', async () => {
   const pool = new pg.Pool({ connectionString: databaseUrl });

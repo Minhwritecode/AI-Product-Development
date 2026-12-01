@@ -5,6 +5,15 @@ export type ApiError = { code: string; message: string; fields?: Record<string, 
 
 export type BranchMember = { userId: string; displayName: string; email: string; roles: string[] };
 
+export type StockAdjustment = {
+  id: string; sourceEventId: string; locationId: string; ingredientId: string; quantityDelta: number; unit: string;
+  kind: 'ADJUSTMENT' | 'REVERSAL'; status: 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'REJECTED' | 'POSTED';
+  reason: string; evidence?: string; reviewReason?: string; createdBy: string; postedEventId?: string;
+};
+
+export type StockAdjustmentInput = { branchId: string; sourceEventId: string; reason: string; evidence?: string } &
+  ({ kind: 'ADJUSTMENT'; direction: 'INCREASE' | 'DECREASE'; quantity: number; unit: string } | { kind: 'REVERSAL' });
+
 export type ApiEnvelope<T> = {
   data: T | null;
   meta: { requestId: string };
@@ -304,6 +313,11 @@ export function createApiClient(baseUrl: string, onUnauthorized?: (token: string
     createDailyCount: (token: string, input: { branchId: string; businessDate: string; lines: { ingredientId: string; openingQuantity: number; receivedQuantity: number; theoreticalSoldQuantity?: number; closingQuantity: number; unit: string }[] }, idempotencyKey: string) => request<BohWorkspace['dailyCounts'][number]>('/v1/daily-counts', { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input) }, token),
     submitDailyCount: (token: string, countId: string, idempotencyKey: string) => request<BohWorkspace['dailyCounts'][number]>(`/v1/daily-counts/${countId}/submit`, { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey } }, token),
     createWastage: (token: string, input: { branchId: string; ingredientId: string; quantity: number; unit: string; reason: string; note?: string }, idempotencyKey: string) => request<BohWorkspace['wastage'][number]>('/v1/wastage', { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input) }, token),
-    submitWastage: (token: string, wastageId: string, idempotencyKey: string) => request<BohWorkspace['wastage'][number]>(`/v1/wastage/${wastageId}/submit`, { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey } }, token)
+    submitWastage: (token: string, wastageId: string, idempotencyKey: string) => request<BohWorkspace['wastage'][number]>(`/v1/wastage/${wastageId}/submit`, { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey } }, token),
+    stockAdjustments: (token: string, branchId: string) => request<StockAdjustment[]>(`/v1/stock-adjustments?branchId=${encodeURIComponent(branchId)}`, {}, token),
+    createStockAdjustment: (token: string, input: StockAdjustmentInput, key: string) =>
+      request<StockAdjustment>('/v1/stock-adjustments', { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input) }, token),
+    commandStockAdjustment: (token: string, id: string, action: 'submit' | 'approve' | 'reject' | 'post', key: string, reason?: string) =>
+      request<StockAdjustment>(`/v1/stock-adjustments/${encodeURIComponent(id)}/${action}`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify({ reason }) }, token)
   };
 }
