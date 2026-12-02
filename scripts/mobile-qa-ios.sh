@@ -4,7 +4,7 @@ set -euo pipefail
 directory="${1:?Pass the directory containing Maestro and the fixture data}"
 device="${MOBILE_QA_IOS_DEVICE:-$(xcrun simctl list devices available -j | jq -er '
   [.devices | to_entries[] | select(.key | contains("iOS")) | .value[]
-    | select(.name | startswith("iPhone") and .state == "Shutdown")]
+    | select((.name | startswith("iPhone")) and .state == "Shutdown")]
   | last | .udid
 ')}"
 
