@@ -89,7 +89,8 @@ jobs:
           api-level: 36
           system-image-api-level: 34
           arch: x86_64
-          target: google_apis
+          # The Android 14 AOSP image avoids the Pixel Launcher in the Google APIs image.
+          target: default
           emulator-build: 15081367 # Android Emulator 36.5.10 stable
           profile: pixel_5
           emulator-options: -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim

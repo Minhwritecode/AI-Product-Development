@@ -92,10 +92,12 @@
 
 Workflow **Native mobile QA** chạy Maestro trên Android Emulator và iPhone
 Simulator khi thay đổi mobile, frontend hoặc backend. Hai job build app từ
-cùng mã nguồn và khởi tạo PostgreSQL tạm riêng. Maestro chạy hàng chờ song ngữ,
+cùng mã nguồn và khởi tạo PostgreSQL tạm riêng. Android dùng ảnh hệ thống
+AOSP Android 14. Maestro chạy hàng chờ song ngữ,
 QR đúng bàn và mã lỗi, đăng nhập Thu ngân, giới hạn deep link, đăng xuất và
 thu hồi tài khoản đang đăng nhập. Android có thêm bước bật chế độ máy bay,
-xem dữ liệu cũ rồi thử lại. Báo cáo JUnit nằm trong artifact của từng job.
+xem dữ liệu cũ rồi thử lại. Artifact của từng job chứa báo cáo JUnit và ảnh
+màn hình khi có bước kiểm thử thất bại.
 [Maestro CLI](https://docs.maestro.dev/maestro-cli)
 
 Build kiểm thử dùng API loopback qua `LUMINEX_MOBILE_QA=true` và
