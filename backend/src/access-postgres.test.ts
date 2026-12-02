@@ -11,6 +11,61 @@ import { createPostgresStationRepository } from './station/postgres-repository.j
 
 const databaseUrl = process.env.ACCESS_TEST_DATABASE_URL;
 
+it.skipIf(!databaseUrl)('creates a branch-scoped login and revokes active sessions when deactivated', async () => {
+  const pool = new pg.Pool({ connectionString: databaseUrl });
+  const app = buildApp({ repository: createPostgresRepository(pool) });
+  const path = '/api/v1/branches/branch_central/accounts';
+
+  const input = { email: `new-staff-${randomUUID()}@luminex.local`, displayName: 'Nhân viên thử nghiệm',
+    password: 'fixture-password-2026', roles: ['SERVER'] };
+
+  async function login(email: string, password: string) {
+    return app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { email, password } });
+  }
+
+  try {
+    const owner = await login('admin@luminex.local', 'luminex-demo');
+    expect(owner.statusCode).toBe(200);
+    const headers = { authorization: `Bearer ${String(owner.json().data.token)}` };
+    const idempotency = randomUUID();
+
+    const create = (payload = input, key = idempotency) => app.inject({ method: 'POST', url: path,
+      headers: { ...headers, 'idempotency-key': key }, payload
+    });
+
+    const created = await Promise.all([create(), create()]);
+    expect(created.map((result) => result.statusCode), created[0].body).toEqual([201, 201]);
+    expect(created[0].json().data).toEqual(created[1].json().data);
+    expect(created[0].body).not.toContain(input.password);
+    const id = String(created[0].json().data.userId);
+    expect((await create({ ...input, password: 'different-fixture-password' })).statusCode).toBe(409);
+    expect((await create(input, randomUUID())).statusCode).toBe(409);
+    const signedIn = await login(input.email, input.password);
+    expect(signedIn.statusCode).toBe(200);
+    const staff = { authorization: `Bearer ${String(signedIn.json().data.token)}` };
+    const access = await app.inject({ url: '/api/v1/auth/me', headers: staff });
+    expect(access.json().data.user.branchAccess.branch_central.roles).toEqual(['SERVER']);
+    expect((await app.inject({ method: 'POST', url: path, headers: { ...staff, 'idempotency-key': randomUUID() },
+      payload: { ...input, email: 'unauthorized-fixture@luminex.local' } })).statusCode).toBe(403);
+
+    const revokeKey = randomUUID();
+
+    const deactivate = () => app.inject({ method: 'POST', url: `${path}/${id}/deactivate`,
+      headers: { ...headers, 'idempotency-key': revokeKey }, payload: { reason: 'Kết thúc hợp đồng thử nghiệm' }
+    });
+
+    const disabled = await Promise.all([deactivate(), deactivate()]);
+    expect(disabled.map((response) => response.statusCode), disabled[0].body).toEqual([200, 200]);
+    expect((await login(input.email, input.password)).statusCode).toBe(401);
+    expect((await app.inject({ url: '/api/v1/auth/me', headers: staff })).statusCode).toBe(401);
+    const audits = await pool.query("SELECT action FROM audit_logs WHERE entity_id=$1 AND action LIKE 'STAFF_ACCOUNT_%' ORDER BY action", [id]);
+    expect(audits.rows.map(({ action }) => action)).toEqual(['STAFF_ACCOUNT_CREATED', 'STAFF_ACCOUNT_DEACTIVATED']);
+  } finally {
+    await app.close();
+    await pool.end();
+  }
+}, 15_000);
+
 it.skipIf(!databaseUrl)('posts approved compensating entries atomically and refuses duplicated reversal or negative stock', async () => {
   const pool = new pg.Pool({ connectionString: databaseUrl });
   const id = randomUUID();

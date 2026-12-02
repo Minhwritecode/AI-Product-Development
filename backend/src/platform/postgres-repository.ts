@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import { randomUUID } from 'node:crypto';
-import { verifyPassword } from '../security/password.js';
+import { hashPassword, verifyPassword } from '../security/password.js';
 import { AppError, assert, assertBranchScope, assertPermission, branchAccess } from './errors.js';
 import { commandFingerprint, replayIdentity } from './replay-identity.js';
 import type {
@@ -253,7 +253,8 @@ export function createPostgresRepository(pool: pg.Pool): PlatformRepository {
           `SELECT u.id FROM users u WHERE u.email=$1 AND u.status='ACTIVE'
            AND (EXISTS (SELECT 1 FROM restaurant_memberships rm WHERE rm.user_id=u.id AND rm.restaurant_id=$2)
              OR EXISTS (SELECT 1 FROM branch_memberships m JOIN branches b ON b.id=m.branch_id
-               WHERE m.user_id=u.id AND b.restaurant_id=$2 AND (m.revoked_at IS NULL OR m.branch_id=$3)))`,
+               WHERE m.user_id=u.id AND b.restaurant_id=$2 AND (m.revoked_at IS NULL OR m.branch_id=$3)))
+           FOR UPDATE OF u`,
           [input.email, scope.restaurantId, branchId]
         ) : undefined;
 
@@ -288,6 +289,116 @@ export function createPostgresRepository(pool: pg.Pool): PlatformRepository {
         await client.query(
           'INSERT INTO idempotency_records(idempotency_key,actor_id,command,response,request_fingerprint) VALUES($1,$2,$3,$4,$5)',
           [identity, actor.id, command, JSON.stringify(response), fingerprint]
+        );
+
+        return response;
+      });
+    },
+    async createStaffAccount(actor, branchId, input, key, requestId) {
+      assertMembershipAdmin(actor, branchId);
+      const identity = replayIdentity('staff-account-create', JSON.stringify([actor.id, branchId]), key);
+      const fingerprint = commandFingerprint('STAFF_ACCOUNT_CREATED', JSON.stringify([input.email, input.displayName, input.roles]));
+
+      return withTransaction(async (client) => {
+        const scope = await lockMembershipAdministration(client, actor, branchId);
+        assert(scope.owner || !input.roles.includes('ADMIN'), 'FORBIDDEN', 'Cần Owner để cấp quyền Admin', 403);
+
+        const saved = await client.query<{ request_fingerprint: string; response: BranchMember; password_hash: string }>(
+          `SELECT i.request_fingerprint,i.response,u.password_hash FROM idempotency_records i
+           JOIN users u ON u.id=i.response->>'userId' WHERE i.idempotency_key=$1`, [identity]
+        );
+
+        if (saved.rows[0]) {
+          assert(saved.rows[0].request_fingerprint === fingerprint && verifyPassword(input.password, saved.rows[0].password_hash),
+            'CONFLICT', 'Idempotency-Key đã dùng cho lệnh khác', 409);
+
+          return saved.rows[0].response;
+        }
+
+        const userId = `staff_account_${randomUUID()}`;
+
+        const created = await client.query(
+          `INSERT INTO users(id,email,display_name,password_hash) VALUES($1,$2,$3,$4) ON CONFLICT (email) DO NOTHING`,
+          [userId, input.email, input.displayName, hashPassword(input.password)]
+        );
+
+        assert(created.rowCount, 'CONFLICT', 'Email đã được dùng cho tài khoản khác', 409);
+        await client.query('INSERT INTO restaurant_memberships(user_id,restaurant_id) VALUES($1,$2)', [userId, scope.restaurantId]);
+        await client.query('INSERT INTO branch_memberships(user_id,branch_id,use_scoped_roles) VALUES($1,$2,true)', [userId, branchId]);
+        await client.query('INSERT INTO branch_membership_roles(user_id,branch_id,role_code) SELECT $1,$2,unnest($3::text[])', [userId, branchId, input.roles]);
+        const response = { userId, email: input.email, displayName: input.displayName, roles: input.roles };
+        await auditMembership(client, actor, branchId, userId, 'STAFF_ACCOUNT_CREATED', requestId, { before: [], after: input.roles });
+        await client.query(
+          'INSERT INTO idempotency_records(idempotency_key,actor_id,command,response,request_fingerprint) VALUES($1,$2,$3,$4,$5)',
+          [identity, actor.id, 'STAFF_ACCOUNT_CREATED', JSON.stringify(response), fingerprint]
+        );
+
+        return response;
+      });
+    },
+    async deactivateStaffAccount(actor, branchId, userId, reason, key, requestId) {
+      assertMembershipAdmin(actor, branchId);
+      assert(actor.id !== userId, 'FORBIDDEN', 'Cần quản trị viên khác để vô hiệu hóa tài khoản của bạn', 403);
+      const identity = replayIdentity('staff-account-deactivate', JSON.stringify([actor.id, branchId]), key);
+      const fingerprint = commandFingerprint('STAFF_ACCOUNT_DEACTIVATED', JSON.stringify([userId, reason]));
+
+      return withTransaction(async (client) => {
+        const scope = await lockMembershipAdministration(client, actor, branchId);
+
+        const saved = await client.query<{ request_fingerprint: string; response: { userId: string; active: false } }>(
+          'SELECT request_fingerprint,response FROM idempotency_records WHERE idempotency_key=$1', [identity]
+        );
+
+        if (saved.rows[0]) {
+          assert(saved.rows[0].request_fingerprint === fingerprint, 'CONFLICT', 'Idempotency-Key đã dùng cho lệnh khác', 409);
+
+          return saved.rows[0].response;
+        }
+
+        const target = await client.query<{ status: 'ACTIVE' | 'REVOKED' }>(
+          `SELECT u.status FROM users u JOIN branch_memberships m ON m.user_id=u.id
+           WHERE u.id=$1 AND m.branch_id=$2 AND m.revoked_at IS NULL FOR UPDATE OF u`, [userId, branchId]
+        );
+
+        assert(target.rows[0], 'NOT_FOUND', 'Không tìm thấy tài khoản thuộc chi nhánh', 404);
+        assert(target.rows[0].status === 'ACTIVE', 'CONFLICT', 'Tài khoản đã vô hiệu hóa', 409);
+
+        const branches = await client.query<{ branch_id: string; restaurant_id: string; roles: Actor['roles'] }>(
+          `SELECT m.branch_id,b.restaurant_id,COALESCE(array_agg(r.role_code) FILTER (WHERE r.role_code IS NOT NULL),'{}') AS roles
+           FROM branch_memberships m JOIN branches b ON b.id=m.branch_id LEFT JOIN branch_access_roles r ON r.branch_id=m.branch_id AND r.user_id=m.user_id
+           WHERE m.user_id=$1 AND m.revoked_at IS NULL GROUP BY m.branch_id,b.restaurant_id ORDER BY m.branch_id`, [userId]
+        );
+
+        const unrelated = await client.query(`SELECT 1 FROM restaurant_memberships WHERE user_id=$1 AND restaurant_id<>$2
+          UNION ALL SELECT 1 FROM user_roles WHERE user_id=$1 AND (role_code='OWNER' OR (role_code='ADMIN' AND NOT $3::boolean))`,
+        [userId, scope.restaurantId, scope.owner]);
+
+        assert(!unrelated.rowCount, 'FORBIDDEN', 'Tài khoản có quyền quản trị hoặc thuộc nhà hàng khác', 403);
+
+        for (const branch of branches.rows) {
+          assertMembershipAdmin(actor, branch.branch_id);
+          assert(branch.restaurant_id === scope.restaurantId, 'FORBIDDEN', 'Tài khoản thuộc nhiều nhà hàng', 403);
+
+          const authorized = await client.query<{ role_code: Actor['roles'][number] }>(
+            `SELECT r.role_code FROM branch_memberships m JOIN branch_access_roles r USING (branch_id,user_id)
+             WHERE m.user_id=$1 AND m.branch_id=$2 AND r.role_code IN ('OWNER','ADMIN') FOR SHARE OF m`, [actor.id, branch.branch_id]
+          );
+
+          assert(authorized.rowCount && !branch.roles.includes('OWNER') &&
+            (!branch.roles.includes('ADMIN') || authorized.rows.some(({ role_code }) => role_code === 'OWNER')),
+            'FORBIDDEN', 'Cần Owner để vô hiệu hóa tài khoản quản trị', 403);
+        }
+
+        await client.query("UPDATE users SET status='REVOKED' WHERE id=$1", [userId]);
+        await client.query('DELETE FROM notification_devices WHERE actor_id=$1', [userId]);
+        const response = { userId, active: false } as const;
+
+        for (const branch of branches.rows) await auditMembership(client, actor, branch.branch_id, userId, 'STAFF_ACCOUNT_DEACTIVATED', requestId, {
+          before: branch.roles, after: [], reason
+        });
+        await client.query(
+          'INSERT INTO idempotency_records(idempotency_key,actor_id,command,response,request_fingerprint) VALUES($1,$2,$3,$4,$5)',
+          [identity, actor.id, 'STAFF_ACCOUNT_DEACTIVATED', JSON.stringify(response), fingerprint]
         );
 
         return response;

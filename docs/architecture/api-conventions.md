@@ -124,6 +124,15 @@ thu hồi có hiệu lực ở request tiếp theo và gỡ thiết bị nhận 
 khoản ở chi nhánh đó. Chỉ Owner được quản lý quyền Admin. Quyền Owner dùng quy
 trình quản trị riêng.
 
+`POST /api/v1/branches/:branchId/accounts` tạo tài khoản đăng nhập với
+`displayName`, `email`, `password` và `roles`. Mật khẩu từ 12 ký tự, lưu dạng
+băm và không xuất hiện trong phản hồi hay audit. `POST …/accounts/:userId/deactivate`
+yêu cầu lý do. Người thực hiện cần có quyền quản trị ở mọi chi nhánh đang cấp
+quyền cho tài khoản. Lệnh chặn lần đăng nhập mới và các request tiếp theo của
+phiên hiện hữu, gỡ thiết bị thông báo và ghi audit ở từng chi nhánh liên quan.
+Hai lệnh yêu cầu `Idempotency-Key`. Dùng thu hồi membership nếu chỉ cần ngừng
+quyền ở một chi nhánh.
+
 `POST /api/v1/branches/:branchId/memberships/:userId/set-roles` thay toàn bộ vai trò
 của một thành viên đã được cấp chi nhánh bằng `{ "roles": ["CASHIER"] }`. Owner
 hoặc Admin của chi nhánh được gọi lệnh, thay đổi có audit. Mảng rỗng thu hồi

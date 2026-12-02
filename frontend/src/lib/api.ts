@@ -5,6 +5,8 @@ export type ApiError = { code: string; message: string; fields?: Record<string, 
 
 export type BranchMember = { userId: string; displayName: string; email: string; roles: string[] };
 
+export type StaffAccountInput = { displayName: string; email: string; password: string; roles: string[] };
+
 export type StockAdjustment = {
   id: string; sourceEventId: string; locationId: string; ingredientId: string; quantityDelta: number; unit: string;
   kind: 'ADJUSTMENT' | 'REVERSAL'; status: 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'REJECTED' | 'POSTED';
@@ -248,6 +250,11 @@ export function createApiClient(baseUrl: string, onUnauthorized?: (token: string
       request<BranchMember[]>(`/v1/branches/${encodeURIComponent(branchId)}/memberships`, {}, token),
     membershipCommand: (token: string, branchId: string, action: string, key: string, input: { email?: string; roles?: string[]; reason?: string }) =>
       request<unknown>(`/v1/branches/${encodeURIComponent(branchId)}/memberships/${action}`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input) }, token),
+    createStaffAccount: (token: string, branchId: string, input: StaffAccountInput, key: string) =>
+      request<BranchMember>(`/v1/branches/${encodeURIComponent(branchId)}/accounts`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input) }, token),
+    deactivateStaffAccount: (token: string, branchId: string, userId: string, reason: string, key: string) =>
+      request<{ userId: string; active: false }>(`/v1/branches/${encodeURIComponent(branchId)}/accounts/${encodeURIComponent(userId)}/deactivate`,
+        { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify({ reason }) }, token),
     overview: (token: string) => request<SetupOverview>('/v1/setup/overview', {}, token),
     floorBoard: (token: string, branchId: string) => request<FloorBoard>(`/v1/branches/${encodeURIComponent(branchId)}/floor`, {}, token),
     holdTable: (token: string, input: { branchId: string; tableId: string; partySize: number; minutes: number }) => request<{ id: string; tableId: string; expiresAt: string }>('/v1/table-holds', { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify(input) }, token),
