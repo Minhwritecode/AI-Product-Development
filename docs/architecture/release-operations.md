@@ -100,9 +100,10 @@ xem dữ liệu cũ rồi thử lại. Artifact của từng job chứa báo cá
 màn hình khi có bước kiểm thử thất bại.
 [Maestro CLI](https://docs.maestro.dev/maestro-cli)
 
-Build kiểm thử dùng API loopback qua `LUMINEX_MOBILE_QA=true` và
-`VITE_API_BASE_URL=http://localhost:15080/api`. Android chuyển tiếp cổng bằng
-`adb reverse`. Build staging dùng origin HTTPS và signing theo nền tảng.
+Build kiểm thử dùng API loopback qua `LUMINEX_MOBILE_QA=true`. Android dùng
+`http://localhost:15080/api` qua `adb reverse`. Runner iPhone Simulator dùng
+`http://127.0.0.1:15080/api` và đặt ngoại lệ ATS cho địa chỉ này trong bundle
+Debug tạm. Build staging dùng origin HTTPS và signing theo nền tảng.
 
 Build debug từ commit dự kiến đưa lên staging. Dùng URL API HTTPS và origin QR
 của staging khi đồng bộ Capacitor.

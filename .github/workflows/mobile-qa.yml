@@ -110,6 +110,8 @@ jobs:
       cancel-in-progress: true
     runs-on: macos-15
     timeout-minutes: 35
+    env:
+      VITE_API_BASE_URL: http://127.0.0.1:15080/api
     steps:
       - uses: actions/checkout@v4
         with:

@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const localQa = process.env.LUMINEX_MOBILE_QA === 'true';
 
-if (localQa && process.env.VITE_API_BASE_URL !== 'http://localhost:15080/api') {
+if (localQa && !['http://localhost:15080/api', 'http://127.0.0.1:15080/api'].includes(process.env.VITE_API_BASE_URL ?? '')) {
   throw new Error('Mobile QA requires the loopback fixture API');
 }
 
