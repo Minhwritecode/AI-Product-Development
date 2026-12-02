@@ -80,9 +80,12 @@ jobs:
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 36
+          system-image-api-level: 34
           arch: x86_64
           target: google_apis
-          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 2048 -no-snapshot -noaudio -no-boot-anim
+          emulator-build: 15081367 # Android Emulator 36.5.10 stable
+          profile: pixel_5
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim
           script: bash scripts/mobile-qa-android.sh "$RUNNER_TEMP"
       - uses: actions/upload-artifact@v4
         if: always()

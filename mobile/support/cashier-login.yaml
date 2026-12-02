@@ -11,10 +11,8 @@ appId: vn.luminex.operations
     when:
       platform: iOS
     commands:
-      # WKWebView exposes the label twice before the input with the same name.
-      - tapOn:
-          text: ^Email công việc$
-          index: 2
+      # Tapping the HTML label focuses its input in WKWebView.
+      - tapOn: ^Email công việc$
 - inputText: native-cashier@luminex.local
 - runFlow:
     when:
@@ -26,9 +24,7 @@ appId: vn.luminex.operations
     when:
       platform: iOS
     commands:
-      - tapOn:
-          text: ^Mật khẩu$
-          index: 2
+      - tapOn: ^Mật khẩu$
 - inputText: native-qa-cashier
 - hideKeyboard
 - tapOn: ^Đăng nhập$
