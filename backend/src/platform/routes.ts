@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, onRequestHookHandler } from 'fastify';
 import { assert, assertPermission, branchAccess } from './errors.js';
-import { actor, envelope, readBody } from './http.js';
-import type { PlatformRepository, RoleCode } from './types.js';
+import { actor, envelope, readBody, readIdempotencyKey } from './http.js';
+import type { CreateStaffAccount, PlatformRepository, RoleCode } from './types.js';
 
 const loginSchema = {
   body: {
@@ -15,6 +15,10 @@ const loginSchema = {
     additionalProperties: false
   }
 } as const;
+
+const assignableRoles = ['ADMIN', 'MANAGER', 'HOST', 'SERVER', 'KITCHEN', 'BAR', 'CASHIER', 'PURCHASING', 'WAREHOUSE'];
+
+const membershipReason = { type: 'string', minLength: 3, maxLength: 200 };
 
 const restaurantSchema = {
   body: {
@@ -94,6 +98,13 @@ export function registerPlatformRoutes(app: FastifyInstance, repository: Platfor
     return reply.header('Cache-Control', 'no-store').send(envelope({ user: actor(request), sessionId: request.sessionId }, request.id));
   });
 
+  app.get('/api/v1/workspace/context', { preHandler: authenticate }, async (request, reply) => {
+    const user = actor(request);
+    const branches = await repository.listWorkspaceBranches(user);
+
+    return reply.header('Cache-Control', 'no-store').send(envelope({ user, branches }, request.id));
+  });
+
   app.get('/api/v1/setup/overview', { preHandler: authenticate }, async (request) => {
     return envelope(await repository.getSetupOverview(actor(request)), request.id);
   });
@@ -133,13 +144,83 @@ export function registerPlatformRoutes(app: FastifyInstance, repository: Platfor
     return reply.code(201).send(envelope(await repository.createTable(actor(request), request.params.areaId, { label: input.label, capacity: input.capacity, accessibilityTags: input.accessibilityTags }, request.id), request.id));
   });
 
+  app.get<{ Params: { branchId: string } }>('/api/v1/branches/:branchId/memberships', { preHandler: authenticate }, async (request, reply) => {
+    assert(repository.listBranchMembers, 'NOT_AVAILABLE', 'Branch memberships require PostgreSQL', 503);
+
+    return reply.header('Cache-Control', 'no-store').send(envelope(await repository.listBranchMembers(actor(request), request.params.branchId), request.id));
+  });
+
+  app.post<{ Params: { branchId: string }; Body: { email: string; roles: RoleCode[]; reason: string } }>(
+    '/api/v1/branches/:branchId/memberships/grant',
+    { preHandler: authenticate, schema: { body: { type: 'object', required: ['email', 'roles', 'reason'], additionalProperties: false,
+      properties: { email: { type: 'string', format: 'email', maxLength: 254 }, reason: membershipReason,
+        roles: { type: 'array', minItems: 1, maxItems: 9, uniqueItems: true, items: { enum: assignableRoles } } } } } },
+    async (request) => {
+      assert(repository.changeBranchMembership, 'NOT_AVAILABLE', 'Branch memberships require PostgreSQL', 503);
+      const reason = request.body.reason.trim();
+      assert(reason.length >= 3, 'VALIDATION_ERROR', 'Nhập lý do cấp quyền', 422);
+
+      return envelope(await repository.changeBranchMembership(actor(request), request.params.branchId, {
+        action: 'grant', email: request.body.email.toLowerCase(), roles: [...request.body.roles].sort(), reason
+      }, readIdempotencyKey(request), request.id), request.id);
+    }
+  );
+
+  app.post<{ Params: { branchId: string; userId: string }; Body: { reason: string } }>(
+    '/api/v1/branches/:branchId/memberships/:userId/revoke',
+    { preHandler: authenticate, schema: { body: { type: 'object', required: ['reason'], additionalProperties: false, properties: { reason: membershipReason } } } },
+    async (request) => {
+      assert(repository.changeBranchMembership, 'NOT_AVAILABLE', 'Branch memberships require PostgreSQL', 503);
+      const reason = request.body.reason.trim();
+      assert(reason.length >= 3, 'VALIDATION_ERROR', 'Nhập lý do thu hồi quyền', 422);
+
+      return envelope(await repository.changeBranchMembership(actor(request), request.params.branchId, {
+        action: 'revoke', userId: request.params.userId, reason
+      }, readIdempotencyKey(request), request.id), request.id);
+    }
+  );
+
+  app.post<{ Params: { branchId: string }; Body: CreateStaffAccount }>(
+    '/api/v1/branches/:branchId/accounts',
+    { preHandler: authenticate, schema: { body: { type: 'object', required: ['displayName', 'email', 'password', 'roles'],
+      additionalProperties: false, properties: {
+        displayName: { type: 'string', minLength: 2, maxLength: 80 }, email: { type: 'string', format: 'email', maxLength: 254 },
+        password: { type: 'string', minLength: 12, maxLength: 128 }, roles: {
+          type: 'array', minItems: 1, maxItems: 9, uniqueItems: true, items: { enum: assignableRoles }
+        }
+      } } } },
+    async (request, reply) => {
+      assert(repository.createStaffAccount, 'NOT_AVAILABLE', 'Tạo tài khoản cần PostgreSQL', 503);
+      const input = { ...request.body, email: request.body.email.toLowerCase(), displayName: request.body.displayName.trim(), roles: [...request.body.roles].sort() };
+      assert(input.displayName.length >= 2 && input.password.trim().length >= 12,
+        'VALIDATION_ERROR', 'Nhập tên và mật khẩu có ít nhất 12 ký tự', 422);
+
+      return reply.code(201).header('Cache-Control', 'no-store').send(envelope(
+        await repository.createStaffAccount(actor(request), request.params.branchId, input, readIdempotencyKey(request), request.id), request.id
+      ));
+    }
+  );
+
+  app.post<{ Params: { branchId: string; userId: string }; Body: { reason: string } }>(
+    '/api/v1/branches/:branchId/accounts/:userId/deactivate',
+    { preHandler: authenticate, schema: { body: { type: 'object', required: ['reason'], additionalProperties: false, properties: { reason: membershipReason } } } },
+    async (request) => {
+      assert(repository.deactivateStaffAccount, 'NOT_AVAILABLE', 'Vô hiệu hóa tài khoản cần PostgreSQL', 503);
+      const reason = request.body.reason.trim();
+      assert(reason.length >= 3, 'VALIDATION_ERROR', 'Nhập lý do vô hiệu hóa tài khoản', 422);
+      const { branchId, userId } = request.params;
+
+      return envelope(await repository.deactivateStaffAccount(actor(request), branchId, userId, reason, readIdempotencyKey(request), request.id), request.id);
+    }
+  );
+
   app.post<{ Params: { branchId: string; userId: string }; Body: { roles: RoleCode[] } }>(
     '/api/v1/branches/:branchId/memberships/:userId/set-roles',
     {
       preHandler: authenticate,
       schema: { body: { type: 'object', required: ['roles'], additionalProperties: false,
         properties: { roles: { type: 'array', uniqueItems: true, maxItems: 9, items: {
-          enum: ['ADMIN','MANAGER','HOST','SERVER','KITCHEN','BAR','CASHIER','PURCHASING','WAREHOUSE']
+          enum: assignableRoles
         } } } } }
     },
     async (request) => {

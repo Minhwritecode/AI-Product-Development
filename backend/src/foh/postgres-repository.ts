@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { assert, assertPermission } from '../platform/errors.js';
+import { commandFingerprint, replayIdentity } from '../platform/replay-identity.js';
 import type { Actor } from '../platform/types.js';
-import type { CreateQueueInput, FohRepository, FrontDoorStatus, OperatingState, QueueEntry, Reservation } from './types.js';
+import type { CreateQueueInput, FohRepository, FrontDoorStatus, OperatingState, QueueEntry, Reservation, ReservationChange } from './types.js';
 
 type QueueRow = { id: string; branch_id: string; queue_code: string; status: QueueEntry['status']; party_size: number; time_budget_minutes: number; language: QueueEntry['language']; nickname?: string; notification_opt_in: boolean; created_at: string; called_at?: string; completed_at?: string };
 
@@ -37,6 +38,53 @@ export function createPostgresFohRepository(pool: pg.Pool): FohRepository {
 
   async function remember(client: pg.PoolClient, key: string, command: string, response: QueueEntry | Reservation): Promise<void> {
     await client.query('INSERT INTO guest_idempotency_records (idempotency_key, command, response) VALUES ($1, $2, $3)', [key, command, JSON.stringify(response)]);
+  }
+
+  async function assertReservationSlot(client: pg.PoolClient, branchId: string, partySize: number,
+    start: string, duration: number, existingId?: string) {
+    const open = await client.query(
+      `WITH slot AS (
+         SELECT timezone, service_hours, $2::timestamptz AS starts,
+                ($2::timestamptz AT TIME ZONE timezone)::date AS local_day
+         FROM branches WHERE id=$1 AND status='ACTIVE'
+       ), windows AS (
+         SELECT starts, timezone, local_day - delta.day AS service_date,
+                COALESCE(service_hours -> (ARRAY['monday','tuesday','wednesday','thursday','friday','saturday','sunday'])
+                  [extract(isodow FROM local_day - delta.day)::int], service_hours -> 'daily') AS hours
+         FROM slot CROSS JOIN (VALUES (0),(1)) AS delta(day)
+       )
+       SELECT 1 FROM windows WHERE starts >= (service_date + (hours->>'open')::time) AT TIME ZONE timezone
+         AND starts + $3 * interval '1 minute' <=
+           (service_date + (hours->>'close')::time + CASE WHEN (hours->>'close')::time <= (hours->>'open')::time
+             THEN interval '1 day' ELSE interval '0 days' END) AT TIME ZONE timezone LIMIT 1`,
+      [branchId, start, duration]
+    );
+
+    assert(open.rowCount, 'RESERVATION_UNAVAILABLE', 'Khung giờ nằm ngoài giờ phục vụ của chi nhánh', 409);
+
+    const tables = await client.query<{ capacity: number }>(
+      `SELECT t.capacity FROM restaurant_tables t JOIN areas a ON a.id=t.area_id
+       WHERE a.branch_id=$1 AND a.status='ACTIVE' AND t.status NOT IN ('BLOCKED','MAINTENANCE','INACTIVE')
+         AND NOT EXISTS (SELECT 1 FROM table_holds h WHERE h.table_id=t.id AND h.expires_at>$2::timestamptz)
+       ORDER BY t.capacity`, [branchId, start]
+    );
+
+    const reservations = await client.query<{ party_size: number }>(
+      `SELECT party_size FROM reservations WHERE branch_id=$1 AND ($4::text IS NULL OR id<>$4)
+       AND (status IN ('CONFIRMED','ARRIVED') OR (status='HELD' AND hold_until > now()))
+       AND reserved_for < ($2::timestamptz + ($3 * interval '1 minute'))
+       AND reserved_for + (duration_minutes * interval '1 minute') > $2::timestamptz`,
+      [branchId, start, duration, existingId ?? null]
+    );
+
+    const parties = [...reservations.rows.map((row) => row.party_size), partySize].sort((left, right) => left - right);
+    let party = 0;
+
+    for (const table of tables.rows) {
+      if (party < parties.length && table.capacity >= parties[party]) party++;
+    }
+
+    assert(party === parties.length, 'RESERVATION_UNAVAILABLE', 'Không còn bàn phù hợp trong khung giờ này', 409);
   }
 
   function mapQueue(row: QueueRow, accessToken: string): QueueEntry {
@@ -136,7 +184,7 @@ export function createPostgresFohRepository(pool: pg.Pool): FohRepository {
     async listReservations(actor, branchId, date) {
       assertPermission(actor, 'reservation:read', branchId);
       await pool.query('UPDATE reservations SET status = \'EXPIRED\', updated_at = now() WHERE branch_id = $1 AND status = \'HELD\' AND hold_until IS NOT NULL AND hold_until <= now()', [branchId]);
-      const result = await pool.query<ReservationRow>(`SELECT ${reservationSelect} FROM reservations WHERE branch_id = $1 AND ($2::date IS NULL OR reserved_for >= $2::date AND reserved_for < ($2::date + interval '1 day')) ORDER BY reserved_for ASC`, [branchId, date ?? null]);
+      const result = await pool.query<ReservationRow>(`SELECT ${reservationSelect} FROM reservations WHERE branch_id = $1 AND ($2::date IS NULL OR reserved_for >= ($2::timestamp AT TIME ZONE (SELECT timezone FROM branches WHERE id=$1)) AND reserved_for < (($2::date + 1)::timestamp AT TIME ZONE (SELECT timezone FROM branches WHERE id=$1))) ORDER BY reserved_for ASC`, [branchId, date ?? null]);
 
       return result.rows.map(mapReservation);
     },
@@ -162,24 +210,40 @@ export function createPostgresFohRepository(pool: pg.Pool): FohRepository {
       assertPermission(actor, 'reservation:write', input.branchId);
       assert(input.partySize >= 1 && input.partySize <= 20, 'VALIDATION_ERROR', 'Party size must be between 1 and 20');
       assert(Number.isFinite(new Date(input.reservedFor).getTime()), 'VALIDATION_ERROR', 'Reservation time is invalid');
-      const previous = await replay<Reservation>(idempotencyKey, 'RESERVATION_CREATE');
+      const identity = replayIdentity('reservation-create', JSON.stringify([actor.id, input.branchId]), idempotencyKey);
 
-      if (previous) {
-        assert(previous.branchId === input.branchId, 'CONFLICT', 'Idempotency key already used', 409);
-
-        return previous;
-      }
+      const fingerprint = commandFingerprint('RESERVATION_CREATE', JSON.stringify([
+        input.reservedFor, input.partySize, input.durationMinutes, input.language, input.nickname?.trim()
+      ]));
 
       return transaction(async (client) => {
         const branch = await client.query('SELECT id FROM branches WHERE id = $1 AND status = \'ACTIVE\' FOR UPDATE', [input.branchId]);
         assert(branch.rowCount, 'NOT_FOUND', 'Branch not found', 404);
+
+        const recorded = await client.query<{ command: string; response: Reservation }>(
+          'SELECT command, response FROM guest_idempotency_records WHERE idempotency_key=$1', [identity]
+        );
+
+        if (recorded.rows[0]) {
+          assert(recorded.rows[0].command === fingerprint, 'CONFLICT', 'Idempotency key already used', 409);
+
+          return recorded.rows[0].response;
+        }
+
+        const previous = await replay<Reservation>(idempotencyKey, 'RESERVATION_CREATE', client);
+
+        if (previous) {
+          assert(previous.branchId === input.branchId, 'CONFLICT', 'Idempotency key already used', 409);
+
+          return previous;
+        }
+
+        assert(Date.parse(input.reservedFor) > Date.now(), 'VALIDATION_ERROR', 'Reservation must start in the future');
         await client.query('UPDATE reservations SET status = \'EXPIRED\', updated_at = now() WHERE branch_id = $1 AND status = \'HELD\' AND hold_until IS NOT NULL AND hold_until <= now()', [input.branchId]);
         const policy = await client.query<{ slot_minutes: number; hold_minutes: number }>('SELECT slot_minutes, hold_minutes FROM reservation_policies WHERE branch_id = $1', [input.branchId]);
         const durationMinutes = input.durationMinutes ?? Number(policy.rows[0]?.slot_minutes ?? 90);
         assert(durationMinutes >= 15 && durationMinutes <= 360, 'VALIDATION_ERROR', 'Reservation duration must be between 15 and 360 minutes');
-        const capacity = await client.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM restaurant_tables rt JOIN areas a ON a.id = rt.area_id WHERE a.branch_id = $1 AND rt.status = \'READY\'', [input.branchId]);
-        const overlapping = await client.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM reservations WHERE branch_id = $1 AND status IN (\'HELD\', \'CONFIRMED\', \'ARRIVED\') AND reserved_for < ($2::timestamptz + ($3 * interval \'1 minute\')) AND (reserved_for + (duration_minutes * interval \'1 minute\')) > $2::timestamptz', [input.branchId, input.reservedFor, durationMinutes]);
-        assert(Number(overlapping.rows[0]?.count ?? 0) < Math.max(Number(capacity.rows[0]?.count ?? 0), 1), 'RESERVATION_UNAVAILABLE', 'No reservation capacity for this time', 409);
+        await assertReservationSlot(client, input.branchId, input.partySize, input.reservedFor, durationMinutes);
         const id = `reservation_${randomUUID().slice(0, 8)}`;
         const holdMinutes = Number(policy.rows[0]?.hold_minutes ?? 10);
         const result = await client.query<ReservationRow>(`INSERT INTO reservations (id, branch_id, party_size, reserved_for, duration_minutes, hold_until, language, nickname) VALUES ($1, $2, $3, $4, $5, now() + ($6 * interval '1 minute'), $7, $8) RETURNING ${reservationSelect}`, [id, input.branchId, input.partySize, input.reservedFor, durationMinutes, holdMinutes, input.language, input.nickname?.trim() || null]);
@@ -187,7 +251,54 @@ export function createPostgresFohRepository(pool: pg.Pool): FohRepository {
         await client.query('INSERT INTO audit_logs (branch_id, actor_id, action, entity_type, entity_id, request_id) VALUES ($1, $2, $3, $4, $5, $6)', [input.branchId, actor.id, 'RESERVATION_CREATED', 'RESERVATION', id, requestId]);
         const response = mapReservation(result.rows[0]);
 
-        await remember(client, idempotencyKey, 'RESERVATION_CREATE', response);
+        await remember(client, identity, fingerprint, response);
+
+        return response;
+      });
+    },
+
+    async rescheduleReservation(actor, reservationId, input: ReservationChange, key, requestId) {
+      const target = await pool.query<{ branch_id: string }>('SELECT branch_id FROM reservations WHERE id=$1', [reservationId]);
+      assert(target.rows[0], 'NOT_FOUND', 'Reservation not found', 404);
+      const branchId = target.rows[0].branch_id;
+      assertPermission(actor, 'reservation:write', branchId);
+      const identity = replayIdentity('reservation-reschedule', JSON.stringify([actor.id, branchId]), key);
+      const fingerprint = commandFingerprint('RESERVATION_RESCHEDULE', JSON.stringify([reservationId, input]));
+
+      return transaction(async (client) => {
+        await client.query('SELECT 1 FROM branches WHERE id=$1 FOR UPDATE', [branchId]);
+
+        const previous = await client.query<{ command: string; response: Reservation }>(
+          'SELECT command, response FROM guest_idempotency_records WHERE idempotency_key=$1', [identity]
+        );
+
+        if (previous.rows[0]) {
+          assert(previous.rows[0].command === fingerprint, 'CONFLICT', 'Idempotency-Key đã dùng cho lệnh khác', 409);
+
+          return previous.rows[0].response;
+        }
+
+        const found = await client.query<ReservationRow>(`SELECT ${reservationSelect} FROM reservations WHERE id=$1 AND branch_id=$2 FOR UPDATE`, [reservationId, branchId]);
+        const current = found.rows[0];
+        assert(current, 'NOT_FOUND', 'Reservation not found', 404);
+        assert(current.status === 'CONFIRMED' || (current.status === 'HELD' && current.hold_until && Date.parse(current.hold_until) > Date.now()),
+          'CONFLICT', 'Chỉ đổi lịch giữ chỗ còn hạn hoặc đã xác nhận', 409);
+        assert(Date.parse(input.reservedFor) > Date.now(), 'VALIDATION_ERROR', 'Giờ mới phải ở tương lai', 422);
+        const duration = input.durationMinutes ?? current.duration_minutes;
+        await assertReservationSlot(client, branchId, current.party_size, input.reservedFor, duration, reservationId);
+
+        const updated = await client.query<ReservationRow>(
+          `UPDATE reservations SET reserved_for=$2, duration_minutes=$3, updated_at=now()
+           WHERE id=$1 RETURNING ${reservationSelect}`, [reservationId, input.reservedFor, duration]
+        );
+
+        const reason = JSON.stringify({ reason: input.reason, previous: current.reserved_for, next: updated.rows[0].reserved_for });
+        await client.query(
+          `INSERT INTO audit_logs(branch_id,actor_id,action,entity_type,entity_id,request_id,reason)
+           VALUES($1,$2,'RESERVATION_RESCHEDULED','RESERVATION',$3,$4,$5)`, [branchId, actor.id, reservationId, requestId, reason]
+        );
+        const response = mapReservation(updated.rows[0]);
+        await remember(client, identity, fingerprint, response);
 
         return response;
       });

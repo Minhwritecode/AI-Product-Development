@@ -189,6 +189,60 @@ export function createPostgresFloorRepository(pool: pg.Pool): FloorRepository {
  return session(updated.rows[0]);
       });
     },
+    async merge(actor, sessionId, targetSessionId, reason, key, requestId) {
+      const scope = await resourceBranch('service_sessions', sessionId);
+      assertPermission(actor, 'queue:write', scope);
+      assert(sessionId !== targetSessionId, 'VALIDATION_ERROR', 'Chọn một bàn khác để gộp', 422);
+
+      return transact(actor, key, 'FLOOR_MERGE', JSON.stringify([sessionId, targetSessionId, reason]), scope, async (client) => {
+        const locked = await client.query<Row>(
+          'SELECT * FROM service_sessions WHERE branch_id=$1 AND id=ANY($2::text[]) ORDER BY id FOR NO KEY UPDATE',
+          [scope, [sessionId, targetSessionId]]
+        );
+
+        const source = locked.rows.find(({ id }) => id === sessionId);
+        const target = locked.rows.find(({ id }) => id === targetSessionId);
+        assert(source?.status === 'ACTIVE' && target?.status === 'ACTIVE', 'CONFLICT', 'Cả hai bàn cần đang phục vụ trong cùng chi nhánh', 409);
+
+        const tables = await client.query<{ id: string; capacity: number }>(
+          `SELECT t.id,t.capacity FROM restaurant_tables t JOIN areas a ON a.id=t.area_id
+           WHERE a.branch_id=$1 AND t.id=ANY($2::text[]) AND t.status='IN_USE' ORDER BY t.id FOR UPDATE OF t`,
+          [scope, [source.table_id, target.table_id]]
+        );
+
+        const combined = source.party_size + target.party_size;
+        const capacity = tables.rows.find(({ id }) => id === target.table_id)?.capacity ?? 0;
+        assert(tables.rowCount === 2 && combined <= capacity, 'CAPACITY_EXCEEDED', 'Bàn đích không đủ chỗ cho cả hai nhóm khách', 409);
+
+        const outstanding = await client.query<{ present: boolean }>(`SELECT EXISTS (
+          SELECT 1 FROM foh_requests WHERE service_session_id=$1 AND status IN ('SUBMITTED','ACKNOWLEDGED')
+          UNION ALL SELECT 1 FROM bills WHERE session_id=$1 AND status IN ('OPEN','REVIEW','PARTIALLY_PAID')
+          UNION ALL SELECT 1 FROM bills WHERE session_id=$2 AND status IN ('REVIEW','PARTIALLY_PAID','PAID')
+          UNION ALL SELECT 1 FROM orders o WHERE o.service_session_id=$1 AND (
+             o.status='DRAFT' OR (o.status='SENT' AND EXISTS (
+               SELECT 1 FROM ticket_snapshots t WHERE t.order_id=o.id AND t.status NOT IN ('REJECTED','CANCELLED') AND
+                 (t.status <> 'SERVED' OR NOT EXISTS (SELECT 1 FROM bills WHERE session_id=$1 AND status='PAID'))
+             ))
+          )
+        ) AS present`, [sessionId, targetSessionId]);
+
+        assert(!outstanding.rows[0].present, 'CONFLICT', 'Xử lý yêu cầu, món và thanh toán còn mở trước khi gộp', 409);
+
+        await client.query("UPDATE service_sessions SET status='CLOSED',closed_at=now(),merged_into_session_id=$2 WHERE id=$1", [sessionId, targetSessionId]);
+        const updated = await client.query<Row>('UPDATE service_sessions SET party_size=$2 WHERE id=$1 RETURNING *', [targetSessionId, combined]);
+        await client.query("UPDATE restaurant_tables SET status='WAITING_CLEANING' WHERE id=$1", [source.table_id]);
+        await client.query('INSERT INTO cleaning_tasks(id,branch_id,table_id,session_id,priority) VALUES($1,$2,$3,$4,$5)',
+          [`clean_${randomUUID()}`, scope, source.table_id, sessionId, await cleaningPriority(client, scope)]
+        );
+        await client.query(
+          `INSERT INTO audit_logs(branch_id,actor_id,action,entity_type,entity_id,request_id,reason)
+           VALUES($1,$2,'MERGE','SERVICE_SESSION',$3,$4,$5)`,
+          [scope, actor.id, sessionId, requestId, JSON.stringify({ reason, targetSessionId, sourceGuests: source.party_size, targetGuests: target.party_size })]
+        );
+
+        return session(updated.rows[0]);
+      });
+    },
     async claimCleaning(actor, taskId, key, requestId) {
       const scope = await resourceBranch('cleaning_tasks', taskId);
       assertPermission(actor, 'queue:write', scope);

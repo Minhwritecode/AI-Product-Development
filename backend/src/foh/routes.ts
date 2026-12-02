@@ -1,7 +1,7 @@
 import type { FastifyInstance, onRequestHookHandler } from 'fastify';
 import { assert } from '../platform/errors.js';
 import { actor, envelope, readBody, readGuestAccessToken, readIdempotencyKey } from '../platform/http.js';
-import type { CreateQueueInput, CreateReservationInput, FohRepository } from './types.js';
+import type { CreateQueueInput, CreateReservationInput, FohRepository, ReservationChange } from './types.js';
 
 const reservationSchema = {
   body: {
@@ -79,13 +79,29 @@ export function registerFohRoutes(app: FastifyInstance, fohRepository: FohReposi
     }
   );
 
-  app.get<{ Querystring: { branchId: string; date?: string } }>('/api/v1/reservations', { preHandler: authenticate }, async (request) => {
+  app.get<{ Querystring: { branchId: string; date?: string } }>('/api/v1/reservations', { preHandler: authenticate,
+    schema: { querystring: { type: 'object', required: ['branchId'], properties: { branchId: { type: 'string', minLength: 1 }, date: { type: 'string', format: 'date' } } } }
+  }, async (request) => {
     return envelope(await fohRepository.listReservations(actor(request), request.query.branchId, request.query.date), request.id);
   });
 
   app.post<{ Body: CreateReservationInput }>('/api/v1/reservations', { preHandler: authenticate, schema: reservationSchema }, async (request, reply) => {
     return reply.code(201).send(envelope(await fohRepository.createReservation(actor(request), readBody<CreateReservationInput>(request), readIdempotencyKey(request), request.id), request.id));
   });
+
+  app.post<{ Params: { reservationId: string }; Body: ReservationChange }>(
+    '/api/v1/reservations/:reservationId/reschedule',
+    { preHandler: authenticate, schema: { body: { type: 'object', additionalProperties: false, required: ['reservedFor','reason'],
+      properties: { reservedFor: { type: 'string', format: 'date-time' }, durationMinutes: { type: 'integer', minimum: 15, maximum: 360 },
+        reason: { type: 'string', minLength: 3, maxLength: 200 } } } } },
+    async (request) => {
+      const input = { ...request.body, reason: request.body.reason.trim() };
+      assert(input.reason.length >= 3, 'VALIDATION_ERROR', 'Nhập lý do đổi lịch', 422);
+
+      return envelope(await fohRepository.rescheduleReservation(actor(request), request.params.reservationId, input,
+        readIdempotencyKey(request), request.id), request.id);
+    }
+  );
 
   app.post<{ Params: { reservationId: string; command: 'confirm' | 'arrive' | 'cancel' | 'no-show' } }>(
     '/api/v1/reservations/:reservationId/:command',

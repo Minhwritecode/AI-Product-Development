@@ -1,0 +1,21 @@
+appId: vn.luminex.operations
+name: Guest sees stale status offline and can retry
+---
+- launchApp:
+    clearState: true
+- stopApp
+- openLink: luminex://open/guest?branchId=branch_central
+- extendedWaitUntil:
+    visible: Đang nhận khách
+    timeout: 15000
+- setAirplaneMode: enabled
+- extendedWaitUntil:
+    visible: Mất kết nối.*
+    timeout: 15000
+- tapOn: Cập nhật lại
+- assertVisible: Dữ liệu có thể đã cũ
+- setAirplaneMode: disabled
+- tapOn: Cập nhật lại
+- extendedWaitUntil:
+    visible: Trạng thái mới nhất
+    timeout: 15000

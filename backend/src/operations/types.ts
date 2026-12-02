@@ -148,6 +148,17 @@ export type StockBalance = { locationId: string; locationLabel: string; location
 
 export type StockLedgerEntry = { id: string; locationId: string; ingredientId: string; quantityDelta: number; unit: string; eventType: string; sourceType: string; sourceId: string; createdAt: string };
 
+export type StockAdjustment = {
+  id: string; branchId: string; sourceEventId: string; locationId: string; ingredientId: string; kind: 'ADJUSTMENT' | 'REVERSAL';
+  quantityDelta: number; unit: string; reason: string; evidence?: string; reviewReason?: string; createdBy: string;
+  status: 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'REJECTED' | 'POSTED'; postedEventId?: string;
+};
+
+export type CreateStockAdjustmentInput = { branchId: string; sourceEventId: string; reason: string; evidence?: string } &
+  ({ kind: 'ADJUSTMENT'; direction: 'INCREASE' | 'DECREASE'; quantity: number; unit: string } | { kind: 'REVERSAL' });
+
+export type StockAdjustmentCommand = 'submit' | 'approve' | 'reject' | 'post';
+
 export type StockRequestLine = { ingredientId: string; requestedQuantity: number; approvedQuantity?: number; shippedQuantity?: number; receivedQuantity?: number; unit: string };
 
 export type StockRequest = { id: string; fromLocationId: string; toLocationId: string; status: StockRequestStatus; lines: StockRequestLine[]; reason: string; createdAt: string; updatedAt: string };
@@ -157,6 +168,12 @@ export type DailyCountLine = { ingredientId: string; openingQuantity: number; re
 export type DailyCount = { id: string; branchId: string; businessDate: string; status: CountStatus; lines: DailyCountLine[]; submittedAt?: string; createdAt: string };
 
 export type WastageRecord = { id: string; branchId: string; ingredientId: string; quantity: number; unit: string; reason: string; standardPrice: number; value: number; status: WastageStatus; note?: string; createdAt: string };
+
+export type InventoryPeriod = { branchId: string; businessDate: string; locked: boolean; reason?: string; updatedAt?: string };
+
+export type InventoryRecordKind = 'daily-counts' | 'wastage';
+
+export type InventoryReview = 'approve' | 'reject';
 
 export type BohWorkspace = { stockLocations?: Array<{ id: string; kind: 'WAREHOUSE' | 'BRANCH'; label: string }>; purchaseOrders: PurchaseOrder[]; receipts: GoodsReceipt[]; stockBalances: StockBalance[]; stockRequests: StockRequest[]; dailyCounts: DailyCount[]; wastage: WastageRecord[]; ledger: StockLedgerEntry[] };
 
@@ -183,6 +200,7 @@ export type DashboardReport = {
     pendingStockRequests: DashboardMetric;
     varianceValue: DashboardMetric;
     wastageValue: DashboardMetric;
+    pendingWastage: DashboardMetric;
     incompleteTheoryCount: DashboardMetric;
   };
   lowStock: DashboardLowStock[];
@@ -265,4 +283,10 @@ export type OperationsRepository = {
   submitDailyCount(actor: Actor, countId: string, requestId: string, idempotencyKey: string): Promise<DailyCount>;
   createWastage(actor: Actor, input: CreateWastageInput, requestId: string, idempotencyKey: string): Promise<WastageRecord>;
   submitWastage(actor: Actor, wastageId: string, requestId: string, idempotencyKey: string): Promise<WastageRecord>;
+  listStockAdjustments?(actor: Actor, branchId: string): Promise<StockAdjustment[]>;
+  createStockAdjustment?(actor: Actor, input: CreateStockAdjustmentInput, requestId: string, key: string): Promise<StockAdjustment>;
+  commandStockAdjustment?(actor: Actor, id: string, command: StockAdjustmentCommand, reason: string | undefined, requestId: string, key: string): Promise<StockAdjustment>;
+  inventoryPeriod?(actor: Actor, branchId: string, businessDate: string): Promise<InventoryPeriod>;
+  changeInventoryPeriod?(actor: Actor, branchId: string, businessDate: string, action: 'lock' | 'reopen', reason: string, requestId: string, key: string): Promise<InventoryPeriod>;
+  reviewInventoryRecord?(actor: Actor, kind: InventoryRecordKind, id: string, action: InventoryReview, reason: string | undefined, requestId: string, key: string): Promise<{ id: string; status: 'APPROVED' | 'REJECTED' }>;
 };

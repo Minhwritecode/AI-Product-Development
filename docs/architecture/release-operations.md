@@ -30,6 +30,26 @@
    khi backend nằm sau đúng một proxy ghi đè `X-Forwarded-For` và client không
    truy cập trực tiếp backend. Docker Compose chỉ publish backend trên loopback.
 
+### Diễn tập prerelease và xác minh staging
+
+1. Sau khi merge, phát hành tag beta hoặc RC qua workflow CI. Lấy hai digest từ
+   GitHub Release và giữ cặp digest của bản staging hiện tại để rollback.
+2. Chạy workflow **Staging acceptance** từ `main` với tag mới. Job diễn tập kéo
+   đúng hai digest, khởi động Compose và PostgreSQL tạm, chạy Chrome, hàng chờ QR,
+   phục vụ, thu tiền, nhập và chuyển kho, báo cáo, restore và gián đoạn PostgreSQL.
+   Kết quả ghi digest vào Actions Summary.
+   Điền `rollback_tag` để chạy thêm rollback trong Compose tạm. Workflow chụp
+   database khi chạy cặp image cũ, nâng cấp và chạy nghiệm thu, sau đó phục hồi
+   snapshot trước nâng cấp và kiểm tra đăng nhập trên cặp image cũ.
+3. Đặt hai digest đã qua diễn tập trên môi trường staging và triển khai theo
+   hạ tầng của nhà hàng. Bật `verify_staging` trong workflow khi đã cấu hình biến
+   `STAGING_ORIGIN` của GitHub Environment `staging` thành origin HTTPS.
+   Job này đọc `/health`, `/ready` và `/guest` qua ingress. Tài khoản và dữ liệu
+   smoke chỉ có trong Compose tạm.
+4. Ghi nhận digest đang phục vụ, dữ liệu đối soát, diễn tập rollback staging và
+   người tiếp nhận cảnh báo. Dùng [hồ sơ chi nhánh](pilot-branch-profiles.md)
+   đã được duyệt cho nghiệm thu nghiệp vụ.
+
 ## Backup và phục hồi
 
 - Trước migration, tạo snapshot của môi trường đích và thử restore ở database mới.
@@ -68,13 +88,55 @@
   Thiết bị hết hạn, người mất quyền và phiên đã đăng xuất bị loại khỏi danh sách.
   Chưa nghiệm thu APNs/FCM trên thiết bị thật.
 
+### Nghiệm thu thiết bị
+
+Workflow **Native mobile QA** chạy Maestro trên Android Emulator và iPhone
+Simulator khi thay đổi mobile, frontend hoặc backend. Hai job build app từ
+cùng mã nguồn và khởi tạo PostgreSQL tạm riêng. Maestro chạy hàng chờ song ngữ,
+QR đúng bàn và mã lỗi, đăng nhập Thu ngân, giới hạn deep link, đăng xuất và
+thu hồi tài khoản đang đăng nhập. Android có thêm bước bật chế độ máy bay,
+xem dữ liệu cũ rồi thử lại. Báo cáo JUnit nằm trong artifact của từng job.
+[Maestro CLI](https://docs.maestro.dev/maestro-cli)
+
+Build kiểm thử dùng API loopback qua `LUMINEX_MOBILE_QA=true` và
+`VITE_API_BASE_URL=http://localhost:15080/api`. Android chuyển tiếp cổng bằng
+`adb reverse`. Build staging dùng origin HTTPS và signing theo nền tảng.
+
+Build debug từ commit dự kiến đưa lên staging. Dùng URL API HTTPS và origin QR
+của staging khi đồng bộ Capacitor.
+
+```bash
+npm run mobile:sync --workspace frontend
+(cd frontend/android && ./gradlew :app:assembleDebug)
+xcodebuild -project frontend/ios/App/App.xcodeproj -scheme App \
+  -configuration Debug -destination 'generic/platform=iOS Simulator' \
+  CODE_SIGNING_ALLOWED=NO build
+```
+
+Ghi commit, mã bản dựng, thiết bị, hệ điều hành và kết quả từng luồng trong biên
+bản nghiệm thu. Chạy trên ít nhất một Android và một iPhone thực tế trước pilot.
+
+| Luồng | Thao tác | Kết quả cần xác nhận |
+| --- | --- | --- |
+| QR trước cửa | Quét từ camera, chọn VI/EN, vào và rời hàng chờ | Đúng chi nhánh, có mã chờ và có cách liên hệ nhân viên |
+| QR tại bàn | Quét link hiện tại, xem phục vụ, đổi QR từ console rồi quét cả hai link | Link mới đúng bàn. Link cũ hiện thông báo chung và hướng dẫn hỏi nhân viên |
+| Deep link nhân viên | Mở khi đã đăng xuất, đăng nhập bằng Server và thử màn chỉ dành cho Manager | Đăng nhập về đúng màn được cấp quyền. Màn ngoài quyền báo rõ giới hạn |
+| Mất mạng và khôi phục | Ngắt mạng khi đang mở bảng phục vụ. Thử lại sau khi có mạng | Màn báo dữ liệu cũ. Retry một thao tác nghiệp vụ giữ một kết quả |
+| Đăng xuất và thu hồi | Đăng xuất khi offline rồi khôi phục mạng. Dùng quản trị thu hồi quyền của tài khoản khác | Ứng dụng khóa màn làm việc. Phiên đã thu hồi không truy cập được dữ liệu của chi nhánh |
+| Push Server/Manager | Đăng ký thiết bị thử, kích hoạt một ticket và thử lại sau đăng xuất | Push đến đúng thiết bị khi tích hợp được bật. Inbox trong app vẫn hiển thị. Thiết bị đã đăng xuất ngừng nhận |
+
+Build debug xác nhận dự án native đóng gói được. Bản ký nội bộ, camera, App
+Links hoặc Universal Links và push cần bằng chứng thiết bị tương ứng.
+Maestro CLI hỗ trợ Android vật lý. iPhone thật cần nghiệm thu riêng, gồm cả
+tắt mạng và quét QR bằng camera. [Maestro cho Android](https://docs.maestro.dev/get-started/supported-platform/android) · [Maestro cho iOS](https://docs.maestro.dev/get-started/supported-platform/ios)
+
 ## Nghiệm thu trước khi mở pilot
 
 - [ ] Guest mobile 320px: queue join/leave, table QR, trạng thái cũ, retry và hỏi nhân viên.
 - [ ] Staff tablet/desktop: seat → send → station → serving → cash → receipt → close.
 - [ ] BOH: nhập kho, chuyển, kiểm kê, hao hụt, exception và chứng từ.
 - [ ] Manager: lọc báo cáo, mở bill gốc, export, recipe thiếu mapping và POS review.
-- [ ] Thiết bị iOS/Android: mở QR, task deep link, logout, mất mạng, retry và push thật.
+- [ ] [Thiết bị iOS và Android](#nghiệm-thu-thiết-bị) đã qua QR, deep link, đăng xuất, mất mạng, retry và push theo phạm vi triển khai.
 - [ ] Staging: smoke sau migration, phục hồi backup, thử timeout và lỗi DB, ghi nhận kết quả.
 - [ ] Xác nhận tài khoản test gateway/thiết bị và chính sách thu ngân cho từng branch.
 

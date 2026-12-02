@@ -13,6 +13,14 @@ export type Actor = {
 
 export type BranchAccess = { roles: RoleCode[]; permissions: string[] };
 
+export type BranchMember = { userId: string; displayName: string; email: string; roles: RoleCode[] };
+
+export type MembershipCommand =
+  | { action: 'grant'; email: string; roles: RoleCode[]; reason: string }
+  | { action: 'revoke'; userId: string; reason: string };
+
+export type CreateStaffAccount = { displayName: string; email: string; password: string; roles: RoleCode[] };
+
 export type AuthenticatedUser = Actor & { sessionId: string };
 
 export type Restaurant = {
@@ -62,8 +70,13 @@ export type PlatformRepository = {
   findActor(userId: string): Promise<Actor | null>;
   isSessionRevoked(sessionId: string): Promise<boolean>;
   revokeSession(sessionId: string, actor: Actor, requestId: string): Promise<void>;
+  listWorkspaceBranches(actor: Actor): Promise<Branch[]>;
   getSetupOverview(actor: Actor): Promise<SetupOverview>;
   setBranchRoles?(actor: Actor, branchId: string, userId: string, roles: RoleCode[], requestId: string): Promise<BranchAccess>;
+  listBranchMembers?(actor: Actor, branchId: string): Promise<BranchMember[]>;
+  changeBranchMembership?(actor: Actor, branchId: string, input: MembershipCommand, key: string, requestId: string): Promise<{ userId: string; active: boolean }>;
+  createStaffAccount?(actor: Actor, branchId: string, input: CreateStaffAccount, key: string, requestId: string): Promise<BranchMember>;
+  deactivateStaffAccount?(actor: Actor, branchId: string, userId: string, reason: string, key: string, requestId: string): Promise<{ userId: string; active: false }>;
   getBranchSetup(actor: Actor, branchId: string): Promise<SetupOverview['branches'][number]>;
   createRestaurant(actor: Actor, input: CreateRestaurantInput, requestId: string): Promise<Restaurant>;
   createBranch(actor: Actor, restaurantId: string, input: CreateBranchInput, requestId: string): Promise<Branch>;

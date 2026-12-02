@@ -261,9 +261,9 @@ task/inbox và BOH exception.
 - Reservation hold/grace/no-show/overbooking và table assignment policy.
 - Cleaning checklist/SLA, service course và serve-together behavior.
 - Menu/price/modifier/allergen versioning và local tax/service-charge rules.
-- Stack mobile cross-platform (ưu tiên React Native/Expo vì frontend hiện tại là
-  TypeScript/React), push provider, deep-link ownership và quy trình phát hành
-  TestFlight/Play Internal Testing phải được chốt trước khi bắt đầu mobile slice.
+- Mobile dùng Capacitor với frontend React. Trước pilot, chốt domain sở hữu
+  App Links/Universal Links, quy trình ký bản TestFlight/Play Internal Testing
+  và nhà cung cấp push nếu bật thông báo thiết bị.
 - Payment providers, webhook trust, settlement, refund authority và receipt channel.
 - Shift/attendance scope, business-day timezone và branch close authority.
 - Inventory valuation, POS/sales mapping, missing-sales behavior và accounting export.

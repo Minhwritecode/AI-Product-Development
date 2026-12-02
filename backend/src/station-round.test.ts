@@ -96,6 +96,20 @@ describe.each(backends)('F-20/F-21 station and serving (%s)', (mode) => {
       }
 
       const orderId = String(draft.json().data.id);
+      let mergeTargetId = '';
+
+      if (pool) {
+        const target = await post('/service-sessions', 'round-merge-seat', {
+          branchId: 'branch_central', tableId: 'table_03', sourceType: 'WALK_IN', partySize: 2
+        });
+
+        expect(target.statusCode, target.body).toBe(201);
+        mergeTargetId = String(target.json().data.id);
+        expect((await post(`/service-sessions/${seated.json().data.id}/merge`, 'round-merge-command', {
+          targetSessionId: mergeTargetId, reason: 'Khách ngồi chung'
+        })).statusCode).toBe(409);
+      }
+
       const sendPath = `/orders/${orderId}/send`;
       expect((await post(sendPath, 'round-test-send')).statusCode).toBe(200);
       expect((await post(sendPath, 'round-test-send')).statusCode).toBe(200);
@@ -254,8 +268,35 @@ describe.each(backends)('F-20/F-21 station and serving (%s)', (mode) => {
         await app.inject({ url: '/api/v1/auth/logout', method: 'POST', headers: auth });
         expect((await app.inject({ url: devicePath, headers: auth })).statusCode).toBe(401);
 
-        const vacated = await post(`/service-sessions/${seated.json().data.id}/vacate`, 'round-test-vacate');
-        expect(vacated.statusCode).toBe(200);
+        const rotation = { reason: 'Link đã bị chia sẻ' };
+        const rotated = await post('/tables/table_01/token/rotate', 'round-qr-rotate', rotation);
+        expect(rotated.statusCode, rotated.body).toBe(200);
+        expect(rotated.json().data.token).not.toBe(tableToken);
+        expect((await post('/tables/table_01/token/rotate', 'round-qr-rotate', rotation)).json().data).toEqual(rotated.json().data);
+        expect((await guestStatus()).statusCode).toBe(401);
+        const newQrHeaders = { 'x-table-token': String(rotated.json().data.token) };
+        expect((await app.inject({ url: '/api/v1/guest/table-menu', headers: newQrHeaders })).statusCode).toBe(200);
+        expect((await post('/tables/table_01/token/revoke', 'round-qr-revoke', { reason: 'Kết thúc phục vụ QR' })).json().data).toEqual({ revoked: true });
+        expect((await app.inject({ url: '/api/v1/guest/table-menu', headers: newQrHeaders })).statusCode).toBe(401);
+        expect((await pool.query("SELECT count(*)::int AS count FROM audit_logs WHERE entity_id='table_01' AND action IN ('TABLE_QR_ROTATE','TABLE_QR_REVOKE')")).rows[0].count).toBe(2);
+
+        const sourceId = String(seated.json().data.id);
+        const mergePath = `/service-sessions/${sourceId}/merge`;
+        const mergeInput = { targetSessionId: mergeTargetId, reason: 'Khách ngồi chung' };
+        const mergers = await Promise.all([post(mergePath, 'round-merge-command', mergeInput), post(mergePath, 'round-merge-command', mergeInput)]);
+        expect(mergers.map((result) => result.statusCode), mergers[0].body).toEqual([200, 200]);
+        expect(mergers[0].json().data).toMatchObject({ id: mergeTargetId, status: 'ACTIVE', partySize: 4 });
+        expect(mergers[1].json().data).toEqual(mergers[0].json().data);
+
+        const history = await pool.query(
+          `SELECT session.merged_into_session_id, bill.status AS bill_status,
+             clean.status AS cleaning_status, session.status
+           FROM service_sessions session JOIN orders o ON o.service_session_id=session.id
+           JOIN bills bill ON bill.session_id=session.id JOIN cleaning_tasks clean ON clean.session_id=session.id
+           WHERE session.id=$1 AND o.id=$2`, [sourceId, orderId]
+        );
+
+        expect(history.rows).toEqual([{ merged_into_session_id: mergeTargetId, bill_status: 'PAID', cleaning_status: 'OPEN', status: 'CLOSED' }]);
         expect((await guestStatus()).statusCode).toBe(401);
       }
     } finally {

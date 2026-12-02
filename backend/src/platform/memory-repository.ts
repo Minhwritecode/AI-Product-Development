@@ -113,6 +113,10 @@ export function createMemoryRepository(): PlatformRepository {
       state.revokedSessions.add(sessionId);
       recordAudit('SESSION_REVOKED', 'SESSION', sessionId, actor.id, requestId);
     },
+    async listWorkspaceBranches(actor) {
+      return [...state.branches.values()].filter((branch) => branch.restaurantId === actor.restaurantIds[0]
+        && (actor.branchIds.includes('*') || actor.branchIds.includes(branch.id)));
+    },
     async getSetupOverview(actor) {
       const restaurantId = actor.restaurantIds[0];
       const restaurant = state.restaurants.get(restaurantId);

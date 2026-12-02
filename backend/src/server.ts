@@ -49,7 +49,7 @@ const app = buildApp({
 const port = config.port;
 
 try {
-  await app.listen({ host: '0.0.0.0', port });
+  await app.listen({ host: process.env.LISTEN_HOST ?? '0.0.0.0', port });
 } catch (error) {
   app.log.error(error);
   await pool?.end();

@@ -19,8 +19,10 @@ export function buildDashboardReport(workspaces: BohWorkspace[], filters: Dashbo
   });
 
   const allWastage = workspaces.flatMap((workspace) => workspace.wastage);
+  const approvedWastage = allWastage.filter(({ status }) => status === 'APPROVED' || status === 'LOCKED');
+  const pendingWastage = allWastage.filter(({ status }) => status === 'SUBMITTED');
   const wastageMap = new Map<string, { value: number; sourceCount: number }>();
-  allWastage.forEach((record) => {
+  approvedWastage.forEach((record) => {
     const key = filters.groupBy === 'branch' ? record.branchId : record.ingredientId;
     const current = wastageMap.get(key) ?? { value: 0, sourceCount: 0 };
     current.value += record.value;
@@ -73,7 +75,8 @@ export function buildDashboardReport(workspaces: BohWorkspace[], filters: Dashbo
       openPurchaseOrders: { value: workspaces.flatMap((workspace) => workspace.purchaseOrders).filter((order) => ['DRAFT', 'SENT', 'PARTIALLY_RECEIVED'].includes(order.status)).length, unit: 'COUNT', sourceCount: workspaces.flatMap((workspace) => workspace.purchaseOrders).length },
       pendingStockRequests: { value: workspaces.flatMap((workspace) => workspace.stockRequests).filter((request) => ['REQUESTED', 'APPROVED', 'IN_TRANSIT'].includes(request.status)).length, unit: 'COUNT', sourceCount: workspaces.flatMap((workspace) => workspace.stockRequests).length },
       varianceValue: { value: discrepancies.filter((item) => item.status === 'MISMATCH').reduce((total, item) => total + Math.abs(item.varianceQuantity), 0), unit: 'STOCK_UNITS', sourceCount: discrepancies.length },
-      wastageValue: { value: allWastage.reduce((total, item) => total + item.value, 0), unit: 'VND', sourceCount: allWastage.length },
+      wastageValue: { value: approvedWastage.reduce((total, item) => total + item.value, 0), unit: 'VND', sourceCount: approvedWastage.length },
+      pendingWastage: { value: pendingWastage.length, unit: 'COUNT', sourceCount: pendingWastage.length },
       incompleteTheoryCount: { value: incompleteTheoryCount, unit: 'COUNT', sourceCount: incompleteTheoryCount }
     },
     lowStock,

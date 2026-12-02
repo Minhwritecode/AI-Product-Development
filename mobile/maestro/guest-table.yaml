@@ -1,0 +1,31 @@
+appId: vn.luminex.operations
+name: Assigned table and invalid QR fallback
+---
+- launchApp:
+    clearState: true
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - stopApp
+- openLink: luminex://open/guest/table?token=${PILOT_TABLE_TOKEN}
+- runFlow:
+    when:
+      platform: iOS
+      visible: Open
+    commands:
+      - tapOn: Open
+- extendedWaitUntil:
+    visible: Bàn T01
+    timeout: 15000
+- assertVisible: Trạng thái phục vụ
+- openLink: luminex://open/guest/table?token=invalid-mobile-qa-token-placeholder
+- runFlow:
+    when:
+      platform: iOS
+      visible: Open
+    commands:
+      - tapOn: Open
+- extendedWaitUntil:
+    visible: .*Vui lòng quét lại mã tại bàn.*
+    timeout: 15000

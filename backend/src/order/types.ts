@@ -13,6 +13,7 @@ export type OrderRepository = {
   createDraft(actor: Actor, input: { branchId: string; serviceSessionId: string; coursePolicy: Order['coursePolicy']; lines: OrderLineInput[] }, key: string, requestId: string): Promise<Order>;
   updateDraft(actor: Actor, orderId: string, input: { coursePolicy: Order['coursePolicy']; lines: OrderLineInput[] }, key: string, requestId: string): Promise<Order>;
   send(actor: Actor, orderId: string, key: string, requestId: string): Promise<Order>;
+  changeTableToken(actor: Actor, tableId: string, action: 'rotate' | 'revoke', reason: string, key: string, requestId: string): Promise<{ token?: string; expiresAt?: string; revoked: boolean }>;
   issueTableToken(actor: Actor, tableId: string, requestId: string): Promise<{ token: string; expiresAt: string }>;
   guestServiceStatus(token: string): Promise<GuestServiceStatus>;
   guestMenu(token: string): Promise<GuestMenu>;

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
-import { AppError, assert, assertBranchScope, assertPermission } from '../platform/errors.js';
+import { AppError, assert, assertBranchScope, assertPermission, branchAccess } from '../platform/errors.js';
 import type { Actor, RoleCode } from '../platform/types.js';
 import type {
   CreateAssignmentInput, CreateCategoryInput, CreateIngredientInput, CreateMenuItemInput, CreateMenuVersionInput, CreateModifierGroupInput, CreateRecipeInput, CreateStationAssignmentInput,
@@ -9,13 +9,29 @@ import type {
   RecipeVersion, Shift, ShiftAssignment, StaffProfile, StaffWorkspace, Supplier, SetMenuItemAllergensInput, SetMenuItemAvailabilityInput, StationAssignment, UnitDefinition, Allergen, BohWorkspace, CreateDailyCountInput, CreatePurchaseOrderInput, CreateStockRequestInput, CreateWastageInput, DailyCount, GoodsReceipt, PurchaseOrder, StockRequest, WastageRecord, StockBalance, StockLedgerEntry, ConfirmGoodsReceiptInput, DashboardFilters, DashboardReport
 } from './types.js';
 import { buildDashboardReport } from './reporting.js';
+import type { CreateStockAdjustmentInput, InventoryPeriod, InventoryRecordKind, StockAdjustment, StockAdjustmentCommand } from './types.js';
 
 type Executor = Pick<pg.Pool, 'query'>;
 
 type NumericRow = string | number;
 
 type InventoryCommandInput = CreatePurchaseOrderInput | ConfirmGoodsReceiptInput | CreateStockRequestInput
-  | CreateDailyCountInput | CreateWastageInput | { id: string; reason?: string } | string;
+  | CreateDailyCountInput | CreateWastageInput | CreateStockAdjustmentInput | { id: string; reason?: string } | string;
+
+type AdjustmentSource = { id: string; location_id: string; ingredient_id: string; stock_unit: string; quantity: string; kind: 'BRANCH' | 'WAREHOUSE' };
+
+type AdjustmentRow = {
+  id: string; branch_id: string; source_event_id: string; kind: StockAdjustment['kind']; quantity_delta: string;
+  unit: string; reason: string; evidence: string | null; review_reason: string | null; created_by: string;
+  status: StockAdjustment['status']; posted_event_id: string | null;
+};
+
+type PeriodRow = { locked: boolean; reason: string; updated_at: string };
+
+const inventoryRecords: Record<InventoryRecordKind, { table: string; type: string }> = {
+  'daily-counts': { table: 'daily_counts', type: 'DAILY_COUNT' },
+  wastage: { table: 'wastage_records', type: 'WASTAGE' }
+};
 
 type NotificationPayload = { label?: string; staffId?: string; priority?: string; status?: string; escalationLevel?: number };
 
@@ -43,8 +59,8 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
     }
   }
 
-  async function audit(executor: Executor, actor: Actor, requestId: string, action: string, type: string, id: string, branchId?: string) {
-    await executor.query('INSERT INTO audit_logs (branch_id, actor_id, action, entity_type, entity_id, request_id) VALUES ($1, $2, $3, $4, $5, $6)', [branchId ?? null, actor.id, action, type, id, requestId]);
+  async function audit(executor: Executor, actor: Actor, requestId: string, action: string, type: string, id: string, branchId?: string, reason?: string) {
+    await executor.query('INSERT INTO audit_logs (branch_id, actor_id, action, entity_type, entity_id, request_id, reason) VALUES ($1, $2, $3, $4, $5, $6, $7)', [branchId ?? null, actor.id, action, type, id, requestId, reason ?? null]);
   }
 
   async function notification(executor: Executor, branchId: string, eventType: string, entityType: string, entityId: string, payload: NotificationPayload = {}) {
@@ -65,6 +81,45 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
     assert(result.rows[0], 'NOT_FOUND', 'Branch not found', 404);
 
     return result.rows[0].restaurant_id;
+  }
+
+  function authorizeInventoryReview(actor: Actor, branchId: string, reopening = false) {
+    const roles = branchAccess(actor, branchId).roles;
+    assert(roles.includes('OWNER') || roles.includes('ADMIN') || (!reopening && roles.includes('MANAGER')),
+      'FORBIDDEN', reopening ? 'Cần Owner hoặc Admin để mở lại kỳ' : 'Cần quyền duyệt kiểm kê và hao hụt', 403);
+  }
+
+  async function businessToday(executor: Executor, branchId: string) {
+    const branch = await executor.query<{ day: string }>(
+      "SELECT (now() AT TIME ZONE timezone)::date::text AS day FROM branches WHERE id=$1 AND status='ACTIVE'", [branchId]
+    );
+
+    assert(branch.rows[0], 'NOT_FOUND', 'Không tìm thấy chi nhánh đang hoạt động', 404);
+
+    return branch.rows[0].day;
+  }
+
+  async function inventoryDay(executor: Executor, branchId: string, day: string, exclusive = false) {
+    if (exclusive) await executor.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['inventory-period', branchId, day])]);
+    const result = await executor.query<PeriodRow>('SELECT locked,reason,updated_at FROM inventory_periods WHERE branch_id=$1 AND business_date=$2', [branchId, day]);
+    const row = result.rows[0];
+
+    return { branchId, businessDate: day, locked: row?.locked ?? false, reason: row?.reason, updatedAt: row?.updated_at };
+  }
+
+  async function requireOpenInventoryDay(executor: Executor, branchId: string, day: string) {
+    const period = await inventoryDay(executor, branchId, day, true);
+    assert(!period.locked, 'PERIOD_LOCKED', 'Kỳ kiểm kê đã khóa', 409);
+  }
+
+  async function inventoryRecordDay(executor: Executor, kind: InventoryRecordKind, id: string) {
+    const result = await executor.query<{ branch_id: string; business_date: string }>(
+      `SELECT branch_id,business_date::text FROM ${inventoryRecords[kind].table} WHERE id=$1`, [id]
+    );
+
+    assert(result.rows[0], 'NOT_FOUND', 'Không tìm thấy chứng từ', 404);
+
+    return result.rows[0];
   }
 
   async function transferBranch(executor: Executor, fromLocationId: string, toLocationId: string) {
@@ -137,12 +192,13 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
 
   async function moveStock(executor: Executor, input: {
     locationId: string; ingredientId: string; quantity: string; unit: string; actorId: string;
-    event: 'GOODS_RECEIPT_CONFIRMED' | 'STOCK_SHIPPED' | 'STOCK_RECEIVED'; sourceId: string; key: string;
+    event: 'GOODS_RECEIPT_CONFIRMED' | 'STOCK_SHIPPED' | 'STOCK_RECEIVED' | 'STOCK_ADJUSTMENT' | 'STOCK_REVERSAL';
+    sourceId: string; key: string; correction?: { sourceEventId: string; direction: 'INCREASE' | 'DECREASE' };
   }) {
-    const { locationId, ingredientId, quantity, unit, actorId, event, sourceId, key } = input;
-    const shipped = event === 'STOCK_SHIPPED';
+    const { locationId, ingredientId, quantity, unit, actorId, event, sourceId, key, correction } = input;
+    const subtract = event === 'STOCK_SHIPPED' || correction?.direction === 'DECREASE';
 
-    const balance = await executor.query(shipped
+    const balance = await executor.query(subtract
       ? `UPDATE stock_balances SET quantity = quantity - $3::numeric, updated_at = now()
          WHERE location_id = $1 AND ingredient_id = $2 AND unit = $4
            AND NOT reconciliation_required AND quantity >= $3::numeric`
@@ -155,13 +211,53 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
     );
 
     assert(balance.rowCount, 'STOCK_UNAVAILABLE', 'Thiếu tồn hoặc số dư cần đối soát đơn vị', 409);
+    const eventId = `ledger_${randomUUID()}`;
+    const sourceType = correction ? 'STOCK_ADJUSTMENT' : event === 'GOODS_RECEIPT_CONFIRMED' ? 'GOODS_RECEIPT' : 'STOCK_REQUEST';
     await executor.query(
       `INSERT INTO inventory_ledger
-       (id, location_id, ingredient_id, quantity_delta, unit, event_type, source_type, source_id, idempotency_key, actor_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [`ledger_${randomUUID()}`, locationId, ingredientId, shipped ? '-' + quantity : quantity, unit, event,
-        event === 'GOODS_RECEIPT_CONFIRMED' ? 'GOODS_RECEIPT' : 'STOCK_REQUEST', sourceId, `${key}:${ingredientId}`, actorId]
+       (id, location_id, ingredient_id, quantity_delta, unit, event_type, source_type, source_id, idempotency_key, actor_id, source_event_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      [eventId, locationId, ingredientId, subtract ? '-' + quantity : quantity, unit, event,
+        sourceType, sourceId, `${key}:${ingredientId}`, actorId, correction?.sourceEventId ?? null]
     );
+
+    return eventId;
+  }
+
+  function authorizeCorrection(actor: Actor, branch: string, kind: AdjustmentSource['kind'], reviewing = false) {
+    const roles = branchAccess(actor, branch).roles;
+    const localRole = kind === 'BRANCH' ? 'MANAGER' : 'WAREHOUSE';
+    assert(roles.includes('OWNER') || roles.includes('ADMIN') ||
+      ((!reviewing || kind === 'BRANCH') && roles.includes(localRole)),
+    'FORBIDDEN', 'Cần quyền điều chỉnh tồn tại vị trí này', 403);
+  }
+
+  async function adjustmentSource(client: pg.PoolClient, branch: string, id: string, posting = false) {
+    const found = await client.query<AdjustmentSource>(
+      `SELECT l.id, l.location_id, l.ingredient_id, i.stock_unit, sl.kind,
+              round(l.quantity_delta * inventory_stock_factor(i.id,l.unit),6)::text AS quantity
+       FROM inventory_ledger l JOIN stock_locations sl ON sl.id=l.location_id
+       JOIN branches b ON b.id=$1 AND b.restaurant_id=sl.restaurant_id AND b.status='ACTIVE'
+       JOIN ingredients i ON i.id=l.ingredient_id AND i.restaurant_id=b.restaurant_id
+       WHERE l.id=$2 AND sl.status='ACTIVE' AND (sl.kind='WAREHOUSE' OR sl.branch_id=b.id)
+         AND l.event_type <> 'STOCK_REVERSAL' ${posting ? 'FOR UPDATE OF l' : ''}`, [branch, id]
+    );
+
+    const source = found.rows[0];
+    assert(source, 'NOT_FOUND', 'Không tìm thấy bút toán nguồn trong phạm vi kho', 404);
+    assert(source.quantity && Number(source.quantity) !== 0 && Math.abs(Number(source.quantity)) < 1e12,
+      'CONFLICT', 'Bút toán nguồn cần đối soát đơn vị', 409);
+
+    return source;
+  }
+
+  function mapAdjustment(row: AdjustmentRow, source: Pick<AdjustmentSource, 'location_id' | 'ingredient_id'>): StockAdjustment {
+    return {
+      id: row.id, branchId: row.branch_id, sourceEventId: row.source_event_id, locationId: source.location_id,
+      ingredientId: source.ingredient_id, kind: row.kind, quantityDelta: Number(row.quantity_delta), unit: row.unit,
+      reason: row.reason, evidence: row.evidence ?? undefined, reviewReason: row.review_reason ?? undefined,
+      createdBy: row.created_by, status: row.status, postedEventId: row.posted_event_id ?? undefined
+    };
   }
 
   function mapStaff(row: { id: string; branch_id: string; display_name: string; email: string; status: StaffProfile['status']; station_codes: string[]; role_codes: RoleCode[] }): StaffProfile {
@@ -495,7 +591,7 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
         pool.query('SELECT sb.location_id, sl.branch_id, sl.label AS location_label, sl.kind AS location_kind, sb.ingredient_id, sb.quantity, COALESCE(srp.reorder_point, 0) AS reorder_point, sb.unit, sb.updated_at, sb.reconciliation_required FROM stock_balances sb JOIN stock_locations sl ON sl.id = sb.location_id LEFT JOIN stock_reorder_points srp ON srp.location_id = sb.location_id AND srp.ingredient_id = sb.ingredient_id AND srp.unit = sb.unit WHERE sl.branch_id = $1 OR (sl.kind = \'WAREHOUSE\' AND sl.restaurant_id = $2)', [branchId, restaurant]),
         pool.query('SELECT sr.id, sr.from_location_id, sr.to_location_id, sr.status, sr.reason, sr.created_at, sr.updated_at FROM stock_requests sr JOIN stock_locations sl ON sl.id = sr.to_location_id WHERE sl.branch_id = $1 ORDER BY sr.updated_at DESC', [branchId]),
         pool.query('SELECT srl.stock_request_id, srl.ingredient_id, srl.requested_quantity, srl.approved_quantity, srl.shipped_quantity, srl.received_quantity, srl.unit FROM stock_request_lines srl JOIN stock_requests sr ON sr.id = srl.stock_request_id JOIN stock_locations sl ON sl.id = sr.to_location_id WHERE sl.branch_id = $1', [branchId]),
-        pool.query('SELECT id, branch_id, business_date, status, submitted_at, created_at FROM daily_counts WHERE branch_id = $1 ORDER BY business_date DESC', [branchId]),
+        pool.query('SELECT id, branch_id, business_date::text, status, submitted_at, created_at FROM daily_counts WHERE branch_id = $1 ORDER BY business_date DESC', [branchId]),
         pool.query('SELECT dcl.daily_count_id, dcl.ingredient_id, dcl.opening_quantity, dcl.received_quantity, dcl.theoretical_sold_quantity, dcl.theoretical_sold_status, dcl.closing_quantity, dcl.variance_quantity, dcl.unit FROM daily_count_lines dcl JOIN daily_counts dc ON dc.id = dcl.daily_count_id WHERE dc.branch_id = $1', [branchId]),
         pool.query('SELECT id, branch_id, ingredient_id, quantity, unit, reason, standard_price, value, status, note, created_at FROM wastage_records WHERE branch_id = $1 ORDER BY created_at DESC', [branchId]),
         pool.query('SELECT il.id, il.location_id, il.ingredient_id, il.quantity_delta, il.unit, il.event_type, il.source_type, il.source_id, il.created_at FROM inventory_ledger_stock_units il JOIN stock_locations sl ON sl.id = il.location_id WHERE sl.branch_id = $1 OR (sl.kind = \'WAREHOUSE\' AND sl.restaurant_id = $2) ORDER BY il.created_at DESC LIMIT 100', [branchId, restaurant]),
@@ -553,7 +649,7 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
         pool.query<{ id: string; branch_id: string; supplier_id: string; status: PurchaseOrder['status']; created_at: string; updated_at: string }>('SELECT id, branch_id, supplier_id, status, created_at, updated_at FROM purchase_orders WHERE branch_id = ANY($1::text[])', [filters.branchIds]),
         pool.query<{ id: string; to_location_id: string; status: StockRequest['status']; reason: string; created_at: string; updated_at: string }>('SELECT sr.id, sr.to_location_id, sr.status, sr.reason, sr.created_at, sr.updated_at FROM stock_requests sr JOIN stock_locations sl ON sl.id = sr.to_location_id WHERE sl.branch_id = ANY($1::text[])', [filters.branchIds]),
         pool.query<{ id: string; branch_id: string; ingredient_id: string; quantity: NumericRow; unit: string; reason: string; standard_price: NumericRow; value: NumericRow; status: WastageRecord['status']; created_at: string }>('SELECT id, branch_id, ingredient_id, quantity, unit, reason, standard_price, value, status, created_at FROM wastage_records WHERE branch_id = ANY($1::text[])', [filters.branchIds]),
-        pool.query<{ id: string; branch_id: string; business_date: string; status: DailyCount['status']; created_at: string }>('SELECT id, branch_id, business_date, status, created_at FROM daily_counts WHERE branch_id = ANY($1::text[])', [filters.branchIds]),
+        pool.query<{ id: string; branch_id: string; business_date: string; status: DailyCount['status']; created_at: string }>('SELECT id, branch_id, business_date::text, status, created_at FROM daily_counts WHERE branch_id = ANY($1::text[])', [filters.branchIds]),
         pool.query<{ daily_count_id: string; ingredient_id: string; opening_quantity: NumericRow; received_quantity: NumericRow; theoretical_sold_quantity?: NumericRow; theoretical_sold_status: DailyCount['lines'][number]['theoreticalSoldStatus']; closing_quantity: NumericRow; variance_quantity: NumericRow; unit: string }>('SELECT dcl.daily_count_id, dcl.ingredient_id, dcl.opening_quantity, dcl.received_quantity, dcl.theoretical_sold_quantity, dcl.theoretical_sold_status, dcl.closing_quantity, dcl.variance_quantity, dcl.unit FROM daily_count_lines dcl JOIN daily_counts dc ON dc.id = dcl.daily_count_id WHERE dc.branch_id = ANY($1::text[])', [filters.branchIds])
       ]);
 
@@ -745,6 +841,190 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
 
  return response; });
     },
+    async listStockAdjustments(actor, branchId) {
+      assertPermission(actor, 'boh:read', branchId);
+      const roles = branchAccess(actor, branchId).roles;
+      assert(roles.some((role) => ['OWNER', 'ADMIN', 'WAREHOUSE', 'MANAGER'].includes(role)), 'FORBIDDEN', 'Cần quyền xem điều chỉnh tồn', 403);
+
+      const rows = await pool.query<AdjustmentRow & AdjustmentSource>(
+        `SELECT a.*,l.location_id,l.ingredient_id FROM stock_adjustments a
+         JOIN inventory_ledger l ON l.id=a.source_event_id JOIN stock_locations sl ON sl.id=l.location_id
+         WHERE a.branch_id=$1 AND (($2::boolean AND sl.kind='WAREHOUSE') OR ($3::boolean AND sl.kind='BRANCH'))
+         ORDER BY a.created_at DESC,a.id LIMIT 100`,
+        [branchId, roles.some((role) => ['OWNER', 'ADMIN', 'WAREHOUSE'].includes(role)),
+          roles.some((role) => ['OWNER', 'ADMIN', 'MANAGER'].includes(role))]
+      );
+
+      return rows.rows.map((row) => mapAdjustment(row, row));
+    },
+    async createStockAdjustment(actor, input, requestId, key) {
+      assertPermission(actor, 'boh:read', input.branchId);
+
+      return transaction(async (client) => {
+        const source = await adjustmentSource(client, input.branchId, input.sourceEventId);
+        authorizeCorrection(actor, input.branchId, source.kind);
+        const saved = await replay<StockAdjustment>(client, actor, key, 'STOCK_ADJUSTMENT_CREATE', input);
+
+        if (saved) return saved;
+
+        const id = `adjustment_${randomUUID()}`;
+        let delta = source.quantity.startsWith('-') ? source.quantity.slice(1) : '-' + source.quantity;
+
+        if (input.kind === 'ADJUSTMENT') {
+          const measure = await stockMeasure(client, await branchRestaurant(client, input.branchId), source.ingredient_id, input.unit);
+          const quantity = await stockQuantity(client, input.quantity, measure.factor);
+          delta = input.direction === 'DECREASE' ? '-' + quantity : quantity;
+        }
+
+        const row = await client.query<AdjustmentRow>(
+          `INSERT INTO stock_adjustments(id,branch_id,source_event_id,kind,quantity_delta,unit,reason,evidence,created_by)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+          [id, input.branchId, source.id, input.kind, delta, source.stock_unit, input.reason, input.evidence ?? null, actor.id]
+        );
+
+        const response = mapAdjustment(row.rows[0], source);
+        await audit(client, actor, requestId, 'STOCK_ADJUSTMENT_DRAFTED', 'STOCK_ADJUSTMENT', id, input.branchId, input.reason);
+        await remember(client, actor, key, 'STOCK_ADJUSTMENT_CREATE', response, input);
+
+        return response;
+      });
+    },
+    async commandStockAdjustment(actor, id, action, reason, requestId, key) {
+      const review = action === 'approve' || action === 'reject';
+
+      const transitions: Record<StockAdjustmentCommand, { from: StockAdjustment['status']; to: StockAdjustment['status'] }> = {
+        submit: { from: 'DRAFT', to: 'SUBMITTED' }, approve: { from: 'SUBMITTED', to: 'APPROVED' },
+        reject: { from: 'SUBMITTED', to: 'REJECTED' }, post: { from: 'APPROVED', to: 'POSTED' }
+      };
+
+      const command = 'STOCK_ADJUSTMENT_' + action.toUpperCase();
+      const input = { id, reason };
+
+      return transaction(async (client) => {
+        const record = await client.query<AdjustmentRow>('SELECT * FROM stock_adjustments WHERE id=$1 FOR UPDATE', [id]);
+        const current = record.rows[0];
+        assert(current, 'NOT_FOUND', 'Không tìm thấy điều chỉnh tồn', 404);
+        assertPermission(actor, 'boh:read', current.branch_id);
+        const source = await adjustmentSource(client, current.branch_id, current.source_event_id, action === 'post');
+        authorizeCorrection(actor, current.branch_id, source.kind, review);
+        const saved = await replay<StockAdjustment>(client, actor, key, command, input);
+
+        if (saved) return saved;
+
+        assert(current.status === transitions[action].from, 'CONFLICT', 'Điều chỉnh chưa ở trạng thái phù hợp', 409);
+        assert(!review || current.created_by !== actor.id, 'FORBIDDEN', 'Người tạo cần người khác duyệt điều chỉnh', 403);
+        let eventId: string | null = null;
+
+        if (action === 'post') {
+          await requireOpenInventoryDay(client, current.branch_id, await businessToday(client, current.branch_id));
+          assert(source.stock_unit === current.unit, 'CONFLICT', 'Đơn vị tồn đã thay đổi, cần lập yêu cầu mới', 409);
+
+          if (current.kind === 'REVERSAL') {
+            const expected = source.quantity.startsWith('-') ? source.quantity.slice(1) : '-' + source.quantity;
+            assert(expected === current.quantity_delta, 'CONFLICT', 'Số lượng quy đổi nguồn đã thay đổi, cần lập yêu cầu mới', 409);
+            const used = await client.query("SELECT 1 FROM inventory_ledger WHERE source_event_id=$1 AND event_type='STOCK_REVERSAL'", [source.id]);
+            assert(!used.rowCount, 'CONFLICT', 'Bút toán nguồn đã được đảo', 409);
+          }
+
+          const decrease = current.quantity_delta.startsWith('-');
+          eventId = await moveStock(client, {
+            locationId: source.location_id, ingredientId: source.ingredient_id,
+            quantity: decrease ? current.quantity_delta.slice(1) : current.quantity_delta, unit: current.unit,
+            actorId: actor.id, event: current.kind === 'REVERSAL' ? 'STOCK_REVERSAL' : 'STOCK_ADJUSTMENT',
+            sourceId: id, key, correction: { sourceEventId: source.id, direction: decrease ? 'DECREASE' : 'INCREASE' }
+          });
+        }
+
+        const changed = await client.query<AdjustmentRow>(
+          `UPDATE stock_adjustments SET status=$2,updated_at=now(),
+             reviewed_by=COALESCE($3,reviewed_by),review_reason=COALESCE($4,review_reason),posted_event_id=COALESCE($5,posted_event_id)
+           WHERE id=$1 RETURNING *`, [id, transitions[action].to, review ? actor.id : null, review ? reason ?? null : null, eventId]
+        );
+
+        const response = mapAdjustment(changed.rows[0], source);
+        await audit(client, actor, requestId, command, 'STOCK_ADJUSTMENT', id, current.branch_id, reason ?? current.reason);
+        await remember(client, actor, key, command, response, input);
+
+        return response;
+      });
+    },
+    async inventoryPeriod(actor, branchId, date) {
+      assertPermission(actor, 'boh:read', branchId);
+
+      return inventoryDay(pool, branchId, date);
+    },
+    async changeInventoryPeriod(actor, branchId, date, action, reason, requestId, key) {
+      const locking = action === 'lock';
+      authorizeInventoryReview(actor, branchId, !locking);
+      const input = { id: JSON.stringify([branchId, date]), reason };
+      const command = locking ? 'INVENTORY_PERIOD_LOCKED' : 'INVENTORY_PERIOD_REOPENED';
+
+      return transaction(async (client) => {
+        const today = await businessToday(client, branchId);
+        const period = await inventoryDay(client, branchId, date, true);
+        const saved = await replay<InventoryPeriod>(client, actor, key, command, input);
+
+        if (saved) return saved;
+
+        assert(date <= today, 'VALIDATION_ERROR', 'Chọn ngày hiện tại hoặc một ngày đã qua', 422);
+        assert(period.locked !== locking, 'CONFLICT', locking ? 'Kỳ đã khóa' : 'Kỳ đang mở', 409);
+
+        if (locking) {
+          const pending = await client.query<{ exists: boolean }>(`SELECT EXISTS(
+            SELECT 1 FROM daily_counts WHERE branch_id=$1 AND business_date=$2 AND status IN ('DRAFT','SUBMITTED')
+            UNION ALL SELECT 1 FROM wastage_records WHERE branch_id=$1 AND business_date=$2 AND status IN ('DRAFT','SUBMITTED')
+          )`, [branchId, date]);
+
+          assert(!pending.rows[0].exists, 'CONFLICT', 'Cần xử lý các chứng từ nháp hoặc chờ duyệt trước khi khóa', 409);
+        }
+
+        const status = locking ? 'LOCKED' : 'APPROVED';
+        const previous = locking ? 'APPROVED' : 'LOCKED';
+        await client.query('UPDATE daily_counts SET status=$3 WHERE branch_id=$1 AND business_date=$2 AND status=$4', [branchId, date, status, previous]);
+        await client.query('UPDATE wastage_records SET status=$3 WHERE branch_id=$1 AND business_date=$2 AND status=$4', [branchId, date, status, previous]);
+
+        const updated = await client.query<PeriodRow>(
+          `INSERT INTO inventory_periods(branch_id,business_date,locked,reason,updated_by) VALUES($1,$2,$3,$4,$5)
+           ON CONFLICT (branch_id,business_date) DO UPDATE SET locked=EXCLUDED.locked,reason=EXCLUDED.reason,
+             updated_by=EXCLUDED.updated_by,updated_at=now() RETURNING locked,reason,updated_at`,
+          [branchId, date, locking, reason, actor.id]
+        );
+
+        const response = { branchId, businessDate: date, locked: locking, reason, updatedAt: updated.rows[0].updated_at };
+        await audit(client, actor, requestId, command, 'INVENTORY_PERIOD', date, branchId, reason);
+        await remember(client, actor, key, command, response, input);
+
+        return response;
+      });
+    },
+    async reviewInventoryRecord(actor, kind, id, action, reason, requestId, key) {
+      const resource = inventoryRecords[kind];
+      const status = action === 'approve' ? 'APPROVED' : 'REJECTED';
+      const command = resource.type + '_' + status;
+      const input = { id, reason };
+
+      return transaction(async (client) => {
+        const record = await inventoryRecordDay(client, kind, id);
+        authorizeInventoryReview(actor, record.branch_id);
+        const period = await inventoryDay(client, record.branch_id, record.business_date, true);
+        const saved = await replay<{ id: string; status: typeof status }>(client, actor, key, command, input);
+
+        if (saved) return saved;
+
+        assert(!period.locked, 'PERIOD_LOCKED', 'Kỳ kiểm kê đã khóa', 409);
+
+        const result = await client.query(
+          `UPDATE ${resource.table} SET status=$2 WHERE id=$1 AND status='SUBMITTED'`, [id, status]
+        );
+
+        assert(result.rowCount, 'CONFLICT', 'Chỉ duyệt hoặc từ chối chứng từ đang chờ duyệt', 409);
+        const response = { id, status } as const;
+        await audit(client, actor, requestId, command, resource.type, id, record.branch_id, reason);
+        await remember(client, actor, key, command, response, input);
+
+        return response;
+      });
+    },
     async createDailyCount(actor, input: CreateDailyCountInput, requestId, idempotencyKey) {
       assertPermission(actor, 'inventory:count', input.branchId);
 
@@ -758,7 +1038,11 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
    return old;
  }
 
- const id = `count_${randomUUID().slice(0, 8)}`; await client.query('INSERT INTO daily_counts (id, branch_id, business_date) VALUES ($1, $2, $3)', [id, input.branchId, input.businessDate]); const lines: DailyCount['lines'] = [];
+ await requireOpenInventoryDay(client, input.branchId, input.businessDate);
+ const id = `count_${randomUUID().slice(0, 8)}`;
+ const draft = await client.query('INSERT INTO daily_counts (id, branch_id, business_date) VALUES ($1,$2,$3) ON CONFLICT (branch_id,business_date) DO NOTHING', [id, input.branchId, input.businessDate]);
+ assert(draft.rowCount, 'CONFLICT', 'Chi nhánh đã có chứng từ kiểm kê trong ngày này', 409);
+ const lines: DailyCount['lines'] = [];
 
  const restaurant = await branchRestaurant(client, input.branchId);
 
@@ -792,8 +1076,15 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
  return response; });
     },
     async submitDailyCount(actor, countId, requestId, idempotencyKey) {
-      return transaction(async (client) => { const count = await client.query<{ id: string; branch_id: string; business_date: string; status: DailyCount['status']; created_at: string; submitted_at?: string }>('SELECT id, branch_id, business_date, status, created_at, submitted_at FROM daily_counts WHERE id = $1 FOR UPDATE', [countId]); assert(count.rowCount, 'NOT_FOUND', 'Daily count not found', 404);
-        assertPermission(actor, 'inventory:count', count.rows[0].branch_id);
+      return transaction(async (client) => {
+        const record = await inventoryRecordDay(client, 'daily-counts', countId);
+        assertPermission(actor, 'inventory:count', record.branch_id);
+        const period = await inventoryDay(client, record.branch_id, record.business_date, true);
+
+        const count = await client.query<{ id: string; branch_id: string; business_date: string; status: DailyCount['status']; created_at: string; submitted_at?: string }>(
+          'SELECT id, branch_id, business_date::text, status, created_at, submitted_at FROM daily_counts WHERE id=$1 FOR UPDATE', [countId]
+        );
+
         const old = await replay<DailyCount>(client, actor, idempotencyKey, 'DAILY_COUNT_SUBMIT', countId);
 
         if (old) {
@@ -801,6 +1092,8 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
 
           return old;
         }
+
+        assert(!period.locked, 'PERIOD_LOCKED', 'Kỳ kiểm kê đã khóa', 409);
 
  assert(count.rows[0].status === 'DRAFT' || count.rows[0].status === 'REJECTED', 'CONFLICT', 'Daily count cannot be submitted in this state', 409); await client.query('UPDATE daily_counts SET status = \'SUBMITTED\', submitted_at = now() WHERE id = $1', [countId]); const lines = await client.query('SELECT ingredient_id, opening_quantity, received_quantity, theoretical_sold_quantity, theoretical_sold_status, closing_quantity, variance_quantity, unit FROM daily_count_lines WHERE daily_count_id = $1', [countId]);
 
@@ -818,16 +1111,18 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
    return old;
  }
 
+ const businessDate = await businessToday(client, input.branchId);
+ await requireOpenInventoryDay(client, input.branchId, businessDate);
 
  const measure = await stockMeasure(client, rid, input.ingredientId, input.unit, true);
  const quantity = await stockQuantity(client, input.quantity, measure.factor);
  const id = `wastage_${randomUUID()}`;
 
  const saved = await client.query<{ value: string }>(
-   `INSERT INTO wastage_records (id, branch_id, ingredient_id, quantity, unit, reason, standard_price, value, note)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,round($4::numeric / $8::numeric * $7::numeric, 2),$9) RETURNING value`,
+   `INSERT INTO wastage_records (id, branch_id, ingredient_id, quantity, unit, reason, standard_price, value, note, business_date)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,round($4::numeric / $8::numeric * $7::numeric, 2),$9,$10) RETURNING value`,
    [id, input.branchId, input.ingredientId, quantity, measure.stock_unit, input.reason.trim(),
-     measure.standard_cost, measure.purchase_to_stock, input.note?.trim() ?? null]
+     measure.standard_cost, measure.purchase_to_stock, input.note?.trim() ?? null, businessDate]
  );
 
  const response: WastageRecord = { id, branchId: input.branchId, ingredientId: input.ingredientId, quantity: Number(quantity),
@@ -838,8 +1133,15 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
 
  return response; }); },
     async submitWastage(actor, wastageId, requestId, idempotencyKey) {
-      return transaction(async (client) => { const row = await client.query<{ id: string; branch_id: string; ingredient_id: string; quantity: NumericRow; unit: string; reason: string; standard_price: NumericRow; value: NumericRow; status: WastageRecord['status']; note?: string; created_at: string }>('SELECT id, branch_id, ingredient_id, quantity, unit, reason, standard_price, value, status, note, created_at FROM wastage_records WHERE id = $1 FOR UPDATE', [wastageId]); assert(row.rowCount, 'NOT_FOUND', 'Wastage record not found', 404);
-        assertPermission(actor, 'inventory:count', row.rows[0].branch_id);
+      return transaction(async (client) => {
+        const record = await inventoryRecordDay(client, 'wastage', wastageId);
+        assertPermission(actor, 'inventory:count', record.branch_id);
+        const period = await inventoryDay(client, record.branch_id, record.business_date, true);
+
+        const row = await client.query<{ id: string; branch_id: string; ingredient_id: string; quantity: NumericRow; unit: string; reason: string; standard_price: NumericRow; value: NumericRow; status: WastageRecord['status']; note?: string; created_at: string }>(
+          'SELECT id, branch_id, ingredient_id, quantity, unit, reason, standard_price, value, status, note, created_at FROM wastage_records WHERE id=$1 FOR UPDATE', [wastageId]
+        );
+
         const old = await replay<WastageRecord>(client, actor, idempotencyKey, 'WASTAGE_SUBMIT', wastageId);
 
         if (old) {
@@ -847,6 +1149,8 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
 
           return old;
         }
+
+        assert(!period.locked, 'PERIOD_LOCKED', 'Kỳ kiểm kê đã khóa', 409);
 
  assert(row.rows[0].status === 'DRAFT' || row.rows[0].status === 'REJECTED', 'CONFLICT', 'Wastage cannot be submitted in this state', 409); await client.query('UPDATE wastage_records SET status = \'SUBMITTED\' WHERE id = $1', [wastageId]);
 

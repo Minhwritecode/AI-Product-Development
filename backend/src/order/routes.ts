@@ -11,9 +11,26 @@ export function registerOrderRoutes(
   authenticate: onRequestHookHandler,
   stationRepository?: StationRepository
 ): void {
-  app.post<{ Params: { tableId: string } }>('/api/v1/tables/:tableId/qr-token', { preHandler: authenticate }, async (request) => {
+  app.post<{ Params: { tableId: string } }>('/api/v1/tables/:tableId/qr-token', { preHandler: authenticate }, async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+
     return envelope(await orderRepository.issueTableToken(actor(request), request.params.tableId, request.id), request.id);
   });
+
+  for (const action of ['rotate', 'revoke'] as const) {
+    app.post<{ Params: { tableId: string }; Body: { reason: string } }>(
+      '/api/v1/tables/:tableId/token/' + action,
+      { preHandler: authenticate, schema: { body: { type: 'object', required: ['reason'], additionalProperties: false,
+        properties: { reason: { type: 'string', minLength: 3, maxLength: 200 } } } } },
+      async (request, reply) => {
+        const reason = request.body.reason.trim();
+        assert(reason.length >= 3, 'VALIDATION_ERROR', 'Nhập lý do thao tác QR', 422);
+        reply.header('Cache-Control', 'no-store');
+
+        return envelope(await orderRepository.changeTableToken(actor(request), request.params.tableId, action, reason, readIdempotencyKey(request), request.id), request.id);
+      }
+    );
+  }
 
   app.get('/api/v1/guest/table-status', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
@@ -21,7 +38,9 @@ export function registerOrderRoutes(
     return envelope(await orderRepository.guestServiceStatus(readTableToken(request)), request.id);
   });
 
-  app.get('/api/v1/guest/table-menu', async (request) => {
+  app.get('/api/v1/guest/table-menu', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+
     return envelope(await orderRepository.guestMenu(readTableToken(request)), request.id);
   });
 

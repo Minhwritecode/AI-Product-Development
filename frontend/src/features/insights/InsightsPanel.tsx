@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Branch, createApiClient, MasterDataOverview } from '../../lib/api';
+import type { WorkspaceBranch, createApiClient, MasterDataOverview } from '../../lib/api';
 import { methodLabels, paymentMethods, statusLabel, vnd } from '../billing/types';
 import type { BillingBill } from '../billing/types';
 import type { Copilot, OperationalReport, PosReview, RecipeSuggestion } from './types';
 
-type Props = { api: ReturnType<typeof createApiClient>; token: string; branchId: string; branches: Branch[] };
+type Props = { api: ReturnType<typeof createApiClient>; token: string; branchId: string; branches: WorkspaceBranch[] };
 
 const minutes = (value: number | null) => value === null ? 'Chưa có dữ liệu' : `${value} phút`;
 

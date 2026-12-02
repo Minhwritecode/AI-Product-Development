@@ -91,7 +91,47 @@ gửi số thẻ, thông tin chủ thẻ hoặc dữ liệu cá nhân trong webh
 Đây là hợp đồng dành cho gateway do đơn vị vận hành kết nối. Máy thanh toán,
 quy trình settlement và việc lưu biên nhận pháp lý phụ thuộc cấu hình triển khai.
 
+## Đổi lịch và QR tại bàn
+
+Host hoặc nhân viên có quyền đặt bàn gọi
+`POST /api/v1/reservations/:reservationId/reschedule` với `reservedFor` theo ISO 8601,
+`reason` và `durationMinutes` nếu cần đổi thời lượng. Giữ nguyên mã, số khách và
+trạng thái của lịch. Lịch đang giữ chỗ phải còn hạn giữ. Chi nhánh kiểm tra giờ
+phục vụ, sức chứa và các lịch trùng trước khi ghi lịch mới cùng audit. Danh sách
+`GET /api/v1/reservations?branchId=…&date=YYYY-MM-DD` dùng ngày địa phương của chi nhánh.
+
+`POST /api/v1/tables/:tableId/qr-token` cấp link cho phiên đang phục vụ. Owner
+hoặc Admin tại chi nhánh gọi `POST /api/v1/tables/:tableId/token/rotate` hoặc
+`POST /api/v1/tables/:tableId/token/revoke` với `reason`. Hai lệnh vô hiệu hóa
+các link của phiên bản cũ và ghi audit. Lệnh rotate trả link mới cho phiên hiện tại.
+Mã hết hạn, sai phiên hoặc đã thu hồi trả lỗi chung khi khách mở menu, xem trạng
+thái hoặc gửi yêu cầu. Đổi lịch, đổi QR và thu hồi QR yêu cầu `Idempotency-Key`.
+
+`POST /api/v1/service-sessions/:sessionId/merge` nhận `targetSessionId`, `reason`
+và `Idempotency-Key`. Hai phiên phải đang phục vụ tại cùng chi nhánh, bàn đích đủ
+chỗ, yêu cầu và món ở bàn nguồn đã xử lý xong, các hóa đơn đang thanh toán đã
+được giải quyết. Phiên nguồn đóng và giữ liên kết đến phiên đích, order, bill
+và dữ liệu đặt bàn ban đầu. Bàn nguồn chuyển sang hàng chờ vệ sinh.
+
 ## Quyền vận hành theo chi nhánh
+
+`GET /api/v1/branches/:branchId/memberships` liệt kê thành viên và vai trò hiện
+tại cho Owner hoặc Admin tại chi nhánh. `POST …/memberships/grant` cấp quyền cho
+tài khoản hiện hữu của cùng nhà hàng theo `email`, `roles` và `reason`.
+`POST …/memberships/:userId/revoke` thu hồi quyền chi nhánh bằng `reason`. Hai
+lệnh yêu cầu `Idempotency-Key` và ghi actor, lý do, vai trò trước và sau. Việc
+thu hồi có hiệu lực ở request tiếp theo và gỡ thiết bị nhận thông báo của tài
+khoản ở chi nhánh đó. Chỉ Owner được quản lý quyền Admin. Quyền Owner dùng quy
+trình quản trị riêng.
+
+`POST /api/v1/branches/:branchId/accounts` tạo tài khoản đăng nhập với
+`displayName`, `email`, `password` và `roles`. Mật khẩu từ 12 ký tự, lưu dạng
+băm và không xuất hiện trong phản hồi hay audit. `POST …/accounts/:userId/deactivate`
+yêu cầu lý do. Người thực hiện cần có quyền quản trị ở mọi chi nhánh đang cấp
+quyền cho tài khoản. Lệnh chặn lần đăng nhập mới và các request tiếp theo của
+phiên hiện hữu, gỡ thiết bị thông báo và ghi audit ở từng chi nhánh liên quan.
+Hai lệnh yêu cầu `Idempotency-Key`. Dùng thu hồi membership nếu chỉ cần ngừng
+quyền ở một chi nhánh.
 
 `POST /api/v1/branches/:branchId/memberships/:userId/set-roles` thay toàn bộ vai trò
 của một thành viên đã được cấp chi nhánh bằng `{ "roles": ["CASHIER"] }`. Owner
@@ -108,6 +148,28 @@ kiểm kê và hao hụt. Kho cũ có nhiều nhà hàng cùng sử dụng cần
 gán lại chủ sở hữu trước khi xuất hoặc nhập hàng.
 
 ## Đơn vị tồn kho và nhận hàng
+
+`GET /api/v1/stock-adjustments?branchId=…` trả phiếu trong phạm vi kho của người
+dùng. `POST /api/v1/stock-adjustments` tạo bản nháp với `branchId`,
+`sourceEventId`, `kind`, `reason` và mã chứng từ hoặc ghi chú `evidence` nếu có.
+`ADJUSTMENT` cần thêm `direction` (`INCREASE` hoặc `DECREASE`), `quantity` và
+`unit`. `REVERSAL` đảo toàn bộ số lượng của bút toán nguồn.
+
+Các lệnh `/submit`, `/approve`, `/reject` và `/post` đặt sau ID phiếu.
+Người tạo cần người khác duyệt mọi phiếu. Điều chỉnh kho trung tâm cần Owner
+hoặc Admin duyệt. Từ chối cần lý do. Chỉ `/post` cập nhật tồn kho và thêm bút
+toán liên kết nguồn. Bút toán đã đảo, tồn âm và số dư cần đối soát trả xung
+đột. Phiếu nhập và chuyển hàng gốc vẫn dùng ID và lịch sử ban đầu. Lệnh ghi
+yêu cầu `Idempotency-Key`.
+
+Kiểm kê và hao hụt có lệnh `/approve` và `/reject` sau ID chứng từ đã gửi.
+Từ chối cần lý do. Dashboard tách phiếu chờ duyệt khỏi giá trị hao hụt đã duyệt.
+`GET /api/v1/branches/:branchId/inventory-periods/:businessDate` xem trạng thái
+ngày theo múi giờ chi nhánh. Owner, Admin và Manager được gọi `/lock` khi
+đã xử lý các chứng từ nháp hoặc chờ duyệt. `/reopen` dành cho Owner và Admin.
+Hai lệnh cần lý do và `Idempotency-Key`. Khóa áp dụng cho kiểm kê, hao hụt và
+ghi điều chỉnh trong ngày. Điều chỉnh của một ngày đã khóa được ghi trong
+kỳ đang mở bằng bút toán mới liên kết nguồn.
 
 PO giữ số lượng theo đơn vị đặt với nhà cung cấp. Kho có thể xác nhận bằng
 đơn vị mua, đơn vị tồn hoặc một đơn vị cùng chiều đo trong danh mục. API quy

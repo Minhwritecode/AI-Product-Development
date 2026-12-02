@@ -1,22 +1,36 @@
 import { DevicePushSettings } from './mobile/DevicePushSettings';
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { Component, type FormEvent, lazy, type ReactNode, Suspense, useEffect, useMemo, useState } from 'react';
 import { LuminexLogo } from './components/LuminexLogo';
-import { ApiRequestError, type Area, type Branch, type BranchAccess, type RestaurantTable, type SessionUser, type SetupOverview } from './lib/api';
+import { ApiRequestError, type Area, type Branch, type BranchAccess, type RestaurantTable, type SessionUser, type WorkspaceBranch } from './lib/api';
 
 import { StaffLogin } from './features/StaffLogin';
-import { InsightsPanel } from './features/insights/InsightsPanel';
-import { BillingPanel } from './features/billing/BillingPanel';
-import { BohDashboardPanel } from './features/boh/BohDashboardPanel';
-import { BohInventoryPanel } from './features/boh/BohInventoryPanel';
-import { MasterDataPanel } from './features/boh/MasterDataPanel';
-import { StaffOperationsPanel } from './features/boh/StaffOperationsPanel';
-import { FloorPanel } from './features/foh/FloorPanel';
-import { ServingPanel } from './features/foh/ServingPanel';
-import { FohQueuePanel } from './features/foh/FohQueuePanel';
-import { StationKdsPanel } from './features/kds/StationKdsPanel';
-import { GuestFrontDoor } from './features/guest/GuestFrontDoor';
-import { GuestTableMenu } from './features/guest/GuestTableMenu';
 import { api, sessionRejectedEvent } from './lib/client';
+
+const InsightsPanel = lazy(() => import('./features/insights/InsightsPanel').then((module) => ({ default: module.InsightsPanel })));
+
+const BillingPanel = lazy(() => import('./features/billing/BillingPanel').then((module) => ({ default: module.BillingPanel })));
+
+const BohDashboardPanel = lazy(() => import('./features/boh/BohDashboardPanel').then((module) => ({ default: module.BohDashboardPanel })));
+
+const BohInventoryPanel = lazy(() => import('./features/boh/BohInventoryPanel').then((module) => ({ default: module.BohInventoryPanel })));
+
+const MasterDataPanel = lazy(() => import('./features/boh/MasterDataPanel').then((module) => ({ default: module.MasterDataPanel })));
+
+const StaffOperationsPanel = lazy(() => import('./features/boh/StaffOperationsPanel').then((module) => ({ default: module.StaffOperationsPanel })));
+
+const BranchMembershipPanel = lazy(() => import('./features/operations/BranchMembershipPanel').then((module) => ({ default: module.BranchMembershipPanel })));
+
+const FloorPanel = lazy(() => import('./features/foh/FloorPanel').then((module) => ({ default: module.FloorPanel })));
+
+const ServingPanel = lazy(() => import('./features/foh/ServingPanel').then((module) => ({ default: module.ServingPanel })));
+
+const FohQueuePanel = lazy(() => import('./features/foh/FohQueuePanel').then((module) => ({ default: module.FohQueuePanel })));
+
+const StationKdsPanel = lazy(() => import('./features/kds/StationKdsPanel').then((module) => ({ default: module.StationKdsPanel })));
+
+const GuestFrontDoor = lazy(() => import('./features/guest/GuestFrontDoor').then((module) => ({ default: module.GuestFrontDoor })));
+
+const GuestTableMenu = lazy(() => import('./features/guest/GuestTableMenu').then((module) => ({ default: module.GuestTableMenu })));
 
 const sessionStorageKey = 'luminex.session';
 
@@ -160,6 +174,23 @@ function SetupModal({ modal, onClose, onCreateArea, onCreateTable }: { modal: { 
 
   return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><button className="modal-close" onClick={onClose} aria-label="Đóng">×</button><h2 id="modal-title">{isArea ? 'Thêm khu vực mới' : `Thêm bàn vào ${modal.area?.name}`}</h2><p>{isArea ? 'Ví dụ: Main floor, Rooftop hoặc Private room.' : 'Gán bàn vào floor area để FOH quản lý readiness.'}</p><form onSubmit={submit}>{isArea ? <label>Tên khu vực<input autoFocus value={name} onChange={(event) => setName(event.target.value)} required minLength={2} placeholder="Main floor" /></label> : <><label>Nhãn bàn<input autoFocus value={name} onChange={(event) => setName(event.target.value)} required placeholder="T04" /></label><label>Sức chứa<input type="number" min="1" max="30" value={capacity} onChange={(event) => setCapacity(Number(event.target.value))} required /></label></>}{error && <p className="form-error" role="alert"><Icon name="alert" />{error}</p>}<div className="modal-actions"><button type="button" className="button button-secondary" onClick={onClose}>Hủy</button><button className="button button-primary" disabled={submitting}>{submitting ? 'Đang lưu…' : 'Lưu cấu hình'}<Icon name="arrow" /></button></div></form></section></div>; }
 
+class WorkspaceLoadBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) return <section className="panel data-panel" role="alert">
+      <p>Chưa tải được màn hình. Kiểm tra kết nối rồi tải lại.</p>
+      <button className="button button-primary" onClick={() => window.location.reload()}>Tải lại trang</button>
+    </section>;
+
+    return <Suspense fallback={<p className="loading-screen" role="status">Đang tải màn hình…</p>}>{this.props.children}</Suspense>;
+  }
+}
+
 function App() {
   const [saved, setSaved] = useState(readSavedSession);
   const [restoreRetry, setRestoreRetry] = useState(0);
@@ -167,7 +198,10 @@ function App() {
   const [logoutPending, setLogoutPending] = useState(false);
   const [authMessage, setAuthMessage] = useState('');
   const [user, setUser] = useState<SessionUser | null>(null);
-  const [overview, setOverview] = useState<SetupOverview | null>(null);
+  const [branches, setBranches] = useState<WorkspaceBranch[]>([]);
+  const [branchSetup, setBranchSetup] = useState<Branch | null>(null);
+  const [setupFailed, setSetupFailed] = useState(false);
+  const [setupRetry, setSetupRetry] = useState(0);
   const [selectedBranchId, setSelectedBranchId] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -209,7 +243,7 @@ function App() {
   useEffect(() => {
     if (window.location.pathname.startsWith('/guest')) return;
     setUser(null);
-    setOverview(null);
+    setBranches([]);
     setError('');
     setNotice('');
     setModal(null);
@@ -226,13 +260,13 @@ function App() {
 
     async function restore(token: string) {
       try {
-        const currentUser = await api.me(token);
-        const data = currentUser.branchIds.length ? await api.overview(token) : null;
+        const context = await api.workspaceContext(token);
 
         if (!current) return;
-        setUser(currentUser);
-        setOverview(data);
-        setSelectedBranchId(data?.branches[0]?.id ?? '');
+
+        setUser(context.user);
+        setBranches(context.branches);
+        setSelectedBranchId(context.branches[0]?.id ?? '');
       } catch {
         if (current) setRestoreFailed(true);
       } finally {
@@ -246,14 +280,33 @@ function App() {
   }, [saved, restoreRetry]);
 
   const token = saved?.token;
-  const branch = useMemo<Branch | null>(() => overview?.branches.find((candidate) => candidate.id === selectedBranchId) ?? overview?.branches[0] ?? null, [overview, selectedBranchId]);
+  const branch = useMemo(() => branches.find((candidate) => candidate.id === selectedBranchId) ?? branches[0], [branches, selectedBranchId]);
 
-  async function refresh() {
-    if (!token) return;
-    const data = await api.overview(token);
-    setOverview(data);
-    setSelectedBranchId((current) => data.branches.some((item) => item.id === current) ? current : data.branches[0]?.id ?? '');
-  }
+  const access = branch && user
+    ? user.branchAccess ? user.branchAccess[branch.id] ?? { roles: [], permissions: [] } : user
+    : null;
+
+  const allowed = access && user
+    ? allowedViews(access, access.roles.length > 0 && hasPermission(user, 'master-data:write'))
+    : [];
+
+  const activeView = view && allowed.includes(view) ? view : allowed[0];
+
+  useEffect(() => {
+    setBranchSetup(null);
+    setSetupFailed(false);
+
+    if (activeView !== 'setup' || !branch || !token || saved.signingOut) return;
+
+    let current = true;
+    api.branchSetup(token, branch.id).then((data) => {
+      if (current) setBranchSetup(data);
+    }).catch(() => {
+      if (current) setSetupFailed(true);
+    });
+
+    return () => { current = false; };
+  }, [activeView, branch?.id, token, saved?.signingOut, setupRetry]);
 
   async function logout() {
     if (!token || logoutPending) return;
@@ -291,9 +344,9 @@ function App() {
     setLoading(true);
   }
 
-  async function createArea(name: string) { if (!token || !branch) return; await api.createArea(token, branch.id, { name }); await refresh(); setModal(null); setNotice(`Đã thêm khu vực “${name}”.`); }
+  async function createArea(name: string) { if (!token || !branch) return; await api.createArea(token, branch.id, { name }); setSetupRetry((count) => count + 1); setModal(null); setNotice(`Đã thêm khu vực “${name}”.`); }
 
-  async function createTable(area: Area, label: string, capacity: number) { if (!token) return; await api.createTable(token, area.id, { label, capacity }); await refresh(); setModal(null); setNotice(`Đã thêm bàn ${label} vào ${area.name}.`); }
+  async function createTable(area: Area, label: string, capacity: number) { if (!token) return; await api.createTable(token, area.id, { label, capacity }); setSetupRetry((count) => count + 1); setModal(null); setNotice(`Đã thêm bàn ${label} vào ${area.name}.`); }
 
   if (window.location.pathname.startsWith('/guest/table')) {
     const query = new URLSearchParams(window.location.search);
@@ -301,10 +354,10 @@ function App() {
 
     if (query.has('token')) { sessionStorage.setItem('luminex.table-token', tableToken); window.history.replaceState({}, '', '/guest/table'); }
 
-    return tableToken ? <GuestTableMenu api={api} token={tableToken} /> : <main className="guest-page"><section className="guest-card"><p className="guest-error">Mã QR bàn không hợp lệ.</p></section></main>;
+    return tableToken ? <WorkspaceLoadBoundary><GuestTableMenu api={api} token={tableToken} /></WorkspaceLoadBoundary> : <main className="guest-page"><section className="guest-card"><p className="guest-error">Mã QR bàn không hợp lệ.</p></section></main>;
   }
 
-  if (window.location.pathname.startsWith('/guest')) return <GuestFrontDoor api={api} branchId={new URLSearchParams(window.location.search).get('branchId') ?? 'branch_central'} />;
+  if (window.location.pathname.startsWith('/guest')) return <WorkspaceLoadBoundary><GuestFrontDoor api={api} branchId={new URLSearchParams(window.location.search).get('branchId') ?? 'branch_central'} /></WorkspaceLoadBoundary>;
 
   if (saved?.signingOut) return <SessionScreen title="Đăng xuất"
     detail={logoutPending ? 'Đang thu hồi phiên…' : 'Không gian làm việc đã khóa. Kết nối mạng để hoàn tất thu hồi phiên.'}>
@@ -326,14 +379,10 @@ function App() {
 
   if (!token || !user) return <StaffLogin message={authMessage} onLogin={startSession} />;
 
-  if (!overview || !branch) return <SessionScreen title="Chưa có quyền làm việc"
+  if (!branch || !access) return <SessionScreen title="Chưa có quyền làm việc"
     detail="Tài khoản chưa được cấp chi nhánh. Liên hệ quản lý để kiểm tra phân quyền.">
     <button className="button button-secondary" onClick={() => void logout()}>Đăng xuất</button>
   </SessionScreen>;
-
-  const access = user.branchAccess ? user.branchAccess[branch.id] ?? { roles: [], permissions: [] } : user;
-  const allowed = allowedViews(access, access.roles.length > 0 && hasPermission(user, 'master-data:write'));
-  const activeView = view && allowed.includes(view) ? view : allowed[0];
 
   function selectView(next: View) {
     setView(next);
@@ -352,7 +401,7 @@ function App() {
         </div>
         <label className="branch-select"><span>Chi nhánh</span><select aria-label="Chi nhánh" value={branch.id} onChange={(event) => {
           setSelectedBranchId(event.target.value); setError(''); setNotice(''); setModal(null);
-        }}>{overview.branches.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+        }}>{branches.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
       </header>
       {notice && <div className="notice" role="status"><Icon name="check" />{notice}<button onClick={() => setNotice('')} aria-label="Đóng thông báo">×</button></div>}
       {error && <div className="notice notice-error" role="alert"><Icon name="alert" />{error}<button onClick={() => setError('')} aria-label="Đóng lỗi">×</button></div>}
@@ -360,26 +409,38 @@ function App() {
         {!activeView && <p role="status">Bạn chưa có quyền thao tác tại chi nhánh này. Chọn chi nhánh khác hoặc liên hệ quản lý.</p>}
         {access.roles.some((role) => role === 'SERVER' || role === 'MANAGER') &&
           <DevicePushSettings api={api} auth={token} branchId={branch.id} />}
-        {activeView === 'foh' && <FohQueuePanel api={api} token={token} branchId={branch.id} onError={setError} />}
-        {activeView === 'floor' && <FloorPanel api={api} token={token} branchId={branch.id} />}
+        <WorkspaceLoadBoundary key={activeView}>
+        {activeView === 'foh' && <FohQueuePanel api={api} token={token} branchId={branch.id} timezone={branch.timezone} onError={setError} />}
+        {activeView === 'floor' && <FloorPanel api={api} token={token} branchId={branch.id} canManageQr={access.roles.some((role) => role === 'OWNER' || role === 'ADMIN')} />}
         {activeView === 'kds' && <StationKdsPanel api={api} token={token} branchId={branch.id} roles={access.roles} />}
         {activeView === 'serving' && <ServingPanel api={api} token={token} branchId={branch.id} />}
         {activeView === 'billing' && <BillingPanel api={api} token={token} branchId={branch.id} managers={access.roles.some((role) => managementRoles.includes(role))} />}
-        {activeView === 'insights' && <InsightsPanel api={api} token={token} branchId={branch.id} branches={overview.branches.filter((item) => (user.branchAccess?.[item.id] ?? user).roles.some((role) => managementRoles.includes(role)))} />}
-        {activeView === 'dashboard' && <BohDashboardPanel api={api} token={token} branchIds={[branch.id]} branches={overview.branches.filter((item) => hasPermission(user.branchAccess?.[item.id] ?? user, 'dashboard:read'))} onError={setError} />}
+        {activeView === 'insights' && <InsightsPanel api={api} token={token} branchId={branch.id} branches={branches.filter((item) => (user.branchAccess?.[item.id] ?? user).roles.some((role) => managementRoles.includes(role)))} />}
+        {activeView === 'dashboard' && <BohDashboardPanel api={api} token={token} branchIds={[branch.id]} branches={branches.filter((item) => hasPermission(user.branchAccess?.[item.id] ?? user, 'dashboard:read'))} onError={setError} />}
         {activeView === 'people' && <StaffOperationsPanel token={token} branchId={branch.id} onNotice={setNotice} onError={setError} />}
         {activeView === 'master' && <MasterDataPanel token={token} branchId={branch.id} onNotice={setNotice} onError={setError} />}
-        {activeView === 'boh' && <BohInventoryPanel api={api} token={token} branchId={branch.id} timezone={branch.timezone} permissions={access.permissions} onNotice={setNotice} onError={setError} />}
-        {activeView === 'setup' && <section className="operations-view" aria-labelledby="setup-title">
+        {activeView === 'boh' && <BohInventoryPanel api={api} token={token} branchId={branch.id} timezone={branch.timezone} permissions={access.permissions}
+          actorId={user.id} roles={access.roles} onNotice={setNotice} onError={setError} />}
+        {activeView === 'setup' && setupFailed && <section className="panel data-panel" role="alert">
+          <p>Chưa tải được cấu hình chi nhánh.</p>
+          <button className="button button-secondary" onClick={() => setSetupRetry((count) => count + 1)}>Thử lại</button>
+        </section>}
+        {activeView === 'setup' && !setupFailed && branchSetup?.id !== branch.id &&
+          <p role="status">Đang tải khu vực và bàn…</p>}
+        {activeView === 'setup' && branchSetup?.id === branch.id && <section className="operations-view" aria-labelledby="setup-title">
           <header className="workspace-heading"><div><h1 id="setup-title">Cấu hình chi nhánh</h1>
             <p>{branch.timezone} · {branch.currency}</p></div>
             {hasPermission(access, 'area:write') && <button className="button button-primary" onClick={() => setModal({ type: 'area' })}><Icon name="plus" />Thêm khu vực</button>}
           </header>
-          <div className="areas-grid">{branch.areas.map((area) =>
+          <div className="areas-grid">{branchSetup.areas.map((area) =>
             <AreaCard key={area.id} area={area} onAddTable={hasPermission(access, 'table:write') ? (selected) => setModal({ type: 'table', area: selected }) : undefined} />)}
-            {!branch.areas.length && <p className="empty-state">Chưa có khu vực và bàn.</p>}
+            {!branchSetup.areas.length && <p className="empty-state">Chưa có khu vực và bàn.</p>}
           </div>
+          {access.roles.some((role) => role === 'OWNER' || role === 'ADMIN') &&
+            <BranchMembershipPanel api={api} token={token} branchId={branch.id} actorId={user.id} roleLabels={roleLabels}
+              canManageAdmin={access.roles.includes('OWNER')} />}
         </section>}
+        </WorkspaceLoadBoundary>
       </div>
       {modal && <SetupModal modal={modal} onClose={() => setModal(null)} onCreateArea={createArea} onCreateTable={createTable} />}
     </main>

@@ -1,5 +1,7 @@
-import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import type { BohWorkspace, MasterDataOverview, createApiClient } from '../../lib/api';
+import { StockAdjustmentsPanel } from './StockAdjustmentsPanel';
+import { InventoryPeriodPanel, InventoryReviewActions, inventoryStatusText } from './InventoryPeriodPanel';
 
 type Api = ReturnType<typeof createApiClient>;
 
@@ -9,6 +11,8 @@ type Props = {
   branchId: string;
   timezone: string;
   permissions: string[];
+  actorId: string;
+  roles: string[];
   onNotice: (message: string) => void;
   onError: (message: string) => void;
 };
@@ -23,11 +27,14 @@ const money = (value: number) => new Intl.NumberFormat('vi-VN', {
   maximumFractionDigits: 0
 }).format(value);
 
-export function BohInventoryPanel({ api, token, branchId, timezone, permissions, onNotice, onError }: Props) {
+export function BohInventoryPanel({ api, token, branchId, timezone, permissions, actorId, roles, onNotice, onError }: Props) {
   const [data, setData] = useState<BohWorkspace | null>(null);
   const [master, setMaster] = useState<MasterDataOverview | null>(null);
   const [tab, setTab] = useState<Tab>('procurement');
   const [busy, setBusy] = useState(false);
+  const reviewKeys = useRef(new Map<string, string>());
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone }).format(new Date());
+  const hasInventoryReview = roles.some((role) => ['OWNER', 'ADMIN', 'MANAGER'].includes(role));
   const [supplierId, setSupplierId] = useState('');
   const [ingredientId, setIngredientId] = useState('');
   const [quantity, setQuantity] = useState(10);
@@ -148,7 +155,7 @@ export function BohInventoryPanel({ api, token, branchId, timezone, permissions,
     if (!ingredient) return;
 
     await run(
-      () => api.createDailyCount(token, { branchId, businessDate: new Intl.DateTimeFormat('sv-SE', { timeZone: timezone }).format(new Date()), lines: [{ ingredientId: ingredient.id, openingQuantity: countOpening, receivedQuantity: countReceived, closingQuantity: countClosing, unit: ingredient.stockUnit }] }, commandKey('count')),
+      () => api.createDailyCount(token, { branchId, businessDate: today, lines: [{ ingredientId: ingredient.id, openingQuantity: countOpening, receivedQuantity: countReceived, closingQuantity: countClosing, unit: ingredient.stockUnit }] }, commandKey('count')),
       'Đã lưu daily count nháp; lý thuyết thiếu được đánh dấu incomplete.'
     );
   }
@@ -162,6 +169,18 @@ export function BohInventoryPanel({ api, token, branchId, timezone, permissions,
       () => api.createWastage(token, { branchId, ingredientId: ingredient.id, quantity: wastageQuantity, unit: ingredient.stockUnit, reason: wastageReason }, commandKey('wastage')),
       'Đã ghi nhận hao hụt theo giá chuẩn.'
     );
+  }
+
+  async function review(kind: 'daily-counts' | 'wastage', id: string, action: 'approve' | 'reject', reason?: string) {
+    const fingerprint = JSON.stringify([kind, id, action, reason]);
+    const key = reviewKeys.current.get(fingerprint) ?? crypto.randomUUID();
+    reviewKeys.current.set(fingerprint, key);
+    await run(async () => {
+      const result = await api.reviewInventoryRecord(token, kind, id, action, key, reason);
+      reviewKeys.current.delete(fingerprint);
+
+      return result;
+    }, action === 'approve' ? 'Đã duyệt chứng từ.' : 'Đã từ chối chứng từ.');
   }
 
   if (!data || !master) {
@@ -281,6 +300,11 @@ export function BohInventoryPanel({ api, token, branchId, timezone, permissions,
 
       {tab === 'control' && (
         <div className="workspace-grid">
+          {hasInventoryReview && <InventoryPeriodPanel api={api} token={token} branchId={branchId} today={today}
+            canReopen={roles.includes('OWNER') || roles.includes('ADMIN')} reloadInventory={load} />}
+          {roles.some((role) => ['OWNER', 'ADMIN', 'WAREHOUSE', 'MANAGER'].includes(role)) &&
+            <StockAdjustmentsPanel api={api} token={token} branchId={branchId} actorId={actorId} roles={roles}
+              ledger={data.ledger} locations={data.stockLocations ?? []} ingredients={master.ingredients} reloadInventory={load} />}
           <section className="panel data-panel">
             <span className="micro-label">DAILY COUNT</span>
             <h2>Kiểm kê cuối ngày</h2>
@@ -294,7 +318,14 @@ export function BohInventoryPanel({ api, token, branchId, timezone, permissions,
               <label>Cuối kỳ thực đếm<input type="number" min="0" step="0.01" value={countClosing} onChange={(event) => setCountClosing(Number(event.target.value))} /></label>
               <button className="button button-primary" disabled={busy}>Lưu count</button>
             </form>}
-            {data.dailyCounts.map((count) => <div className="shift-card" key={count.id}><div className="shift-line"><div><strong>{count.businessDate}</strong><span>{count.lines.some((line) => line.theoreticalSoldStatus !== 'AVAILABLE') ? 'Theory incomplete · cần review' : 'Theory available'}</span></div><span className={`status-badge status-${count.status.toLowerCase()}`}>{count.status}</span>{can('inventory:count') && (count.status === 'DRAFT' || count.status === 'REJECTED') && <button className="button button-secondary" disabled={busy} onClick={() => void run(() => api.submitDailyCount(token, count.id, commandKey('count-submit')), 'Daily count đã được submit để review.')}>Submit</button>}</div></div>)}
+            {data.dailyCounts.map((count) => <article className="reservation-row" key={count.id}>
+              <div><strong>{count.businessDate}</strong><small>{count.lines.some((line) => line.theoreticalSoldStatus !== 'AVAILABLE') ? 'Thiếu số lượng bán theo định mức' : 'Đã có số lượng bán theo định mức'}</small></div>
+              <span className={`status-badge status-${count.status.toLowerCase()}`}>{inventoryStatusText[count.status] ?? count.status}</span>
+              {can('inventory:count') && (count.status === 'DRAFT' || count.status === 'REJECTED') &&
+                <button className="button button-secondary" disabled={busy} onClick={() => void run(() => api.submitDailyCount(token, count.id, commandKey('count-submit')), 'Đã gửi kiểm kê để duyệt.')}>Gửi duyệt</button>}
+              {hasInventoryReview && count.status === 'SUBMITTED' &&
+                <InventoryReviewActions busy={busy} onReview={(action, detail) => review('daily-counts', count.id, action, detail)} />}
+            </article>)}
           </section>
 
           <section className="panel data-panel">
@@ -307,7 +338,14 @@ export function BohInventoryPanel({ api, token, branchId, timezone, permissions,
               <label>Reason<input value={wastageReason} onChange={(event) => setWastageReason(event.target.value)} required /></label>
               <button className="button button-primary" disabled={busy}>Ghi hao hụt</button>
             </form>}
-            {data.wastage.map((item) => <div className="task-row" key={item.id}><span className="task-priority task-high" /><div className="task-copy"><strong>{item.quantity} {item.unit} · {money(item.value)}</strong><span>{item.reason} · {item.status}</span></div>{can('inventory:count') && (item.status === 'DRAFT' || item.status === 'REJECTED') && <button className="button button-secondary" disabled={busy} onClick={() => void run(() => api.submitWastage(token, item.id, commandKey('wastage-submit')), 'Wastage đã được submit để review.')}>Submit</button>}</div>)}
+            {data.wastage.map((item) => <article className="reservation-row" key={item.id}>
+              <div><strong>{item.quantity} {item.unit} · {money(item.value)}</strong><small>{item.reason}</small></div>
+              <span className={`status-badge status-${item.status.toLowerCase()}`}>{inventoryStatusText[item.status] ?? item.status}</span>
+              {can('inventory:count') && (item.status === 'DRAFT' || item.status === 'REJECTED') &&
+                <button className="button button-secondary" disabled={busy} onClick={() => void run(() => api.submitWastage(token, item.id, commandKey('wastage-submit')), 'Đã gửi phiếu hao hụt để duyệt.')}>Gửi duyệt</button>}
+              {hasInventoryReview && item.status === 'SUBMITTED' &&
+                <InventoryReviewActions busy={busy} onReview={(action, detail) => review('wastage', item.id, action, detail)} />}
+            </article>)}
           </section>
         </div>
       )}

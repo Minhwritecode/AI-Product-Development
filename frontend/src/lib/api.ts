@@ -3,6 +3,23 @@ import type { BillingBill, BillingBody, BillingWorkspace, Receipt, Reconciliatio
 
 export type ApiError = { code: string; message: string; fields?: Record<string, string | number | boolean | null> };
 
+export type BranchMember = { userId: string; displayName: string; email: string; roles: string[] };
+
+export type StaffAccountInput = { displayName: string; email: string; password: string; roles: string[] };
+
+export type StockAdjustment = {
+  id: string; sourceEventId: string; locationId: string; ingredientId: string; quantityDelta: number; unit: string;
+  kind: 'ADJUSTMENT' | 'REVERSAL'; status: 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'REJECTED' | 'POSTED';
+  reason: string; evidence?: string; reviewReason?: string; createdBy: string; postedEventId?: string;
+};
+
+export type StockAdjustmentInput = { branchId: string; sourceEventId: string; reason: string; evidence?: string } &
+  ({ kind: 'ADJUSTMENT'; direction: 'INCREASE' | 'DECREASE'; quantity: number; unit: string } | { kind: 'REVERSAL' });
+
+export type InventoryPeriod = { branchId: string; businessDate: string; locked: boolean; reason?: string; updatedAt?: string };
+
+export type InventoryRecordStatus = 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'REJECTED' | 'LOCKED';
+
 export type ApiEnvelope<T> = {
   data: T | null;
   meta: { requestId: string };
@@ -48,6 +65,8 @@ export type RestaurantTable = {
   status: 'READY' | 'BLOCKED' | 'MAINTENANCE' | 'INACTIVE';
 };
 
+export type WorkspaceBranch = Omit<Branch, 'areas'>;
+
 export type SetupOverview = { restaurant: Restaurant; branches: Branch[] };
 
 export type BranchAccess = { roles: string[]; permissions: string[] };
@@ -80,9 +99,9 @@ export type Allergen = { code: string; label: string; status: string };
 
 export type MasterDataOverview = { ingredients: Ingredient[]; suppliers: { id: string; code: string; name: string; status: string }[]; categories: MenuCategory[]; menuItems: MenuItem[]; menuVersions: { id: string; menuItemId: string; version: number; price: number; effectiveFrom: string; status: string }[]; modifierGroups: { id: string; menuItemId: string; name: string; required: boolean; options: { id: string; label: string; priceDelta: number }[] }[]; recipes: RecipeVersion[]; units: UnitDefinition[]; allergens: Allergen[] };
 
-export type BohWorkspace = { stockLocations?: Array<{ id: string; kind: 'WAREHOUSE' | 'BRANCH'; label: string }>; purchaseOrders: { id: string; branchId: string; supplierId: string; status: string; lines: { id: string; ingredientId: string; orderedQuantity: number; receivedQuantity: number; unit: string }[]; createdAt: string; updatedAt: string }[]; receipts: { id: string; branchId: string; purchaseOrderId: string; status: string; lines: { ingredientId: string; acceptedQuantity: number; damagedQuantity: number; rejectedQuantity: number; unit: string; note?: string }[]; confirmedAt?: string; createdAt: string }[]; stockBalances: { locationId: string; locationLabel: string; locationKind: string; ingredientId: string; quantity: number; unit: string; updatedAt: string; reconciliationRequired?: boolean }[]; stockRequests: { id: string; fromLocationId: string; toLocationId: string; status: string; lines: { ingredientId: string; requestedQuantity: number; approvedQuantity?: number; shippedQuantity?: number; receivedQuantity?: number; unit: string }[]; reason: string; createdAt: string; updatedAt: string }[]; dailyCounts: { id: string; branchId: string; businessDate: string; status: string; lines: { ingredientId: string; openingQuantity: number; receivedQuantity: number; theoreticalSoldQuantity?: number; theoreticalSoldStatus: string; closingQuantity: number; varianceQuantity: number; unit: string }[]; submittedAt?: string; createdAt: string }[]; wastage: { id: string; branchId: string; ingredientId: string; quantity: number; unit: string; reason: string; standardPrice: number; value: number; status: string; note?: string; createdAt: string }[]; ledger: { id: string; locationId: string; ingredientId: string; quantityDelta: number; unit: string; eventType: string; sourceType: string; sourceId: string; createdAt: string }[] };
+export type BohWorkspace = { stockLocations?: Array<{ id: string; kind: 'WAREHOUSE' | 'BRANCH'; label: string }>; purchaseOrders: { id: string; branchId: string; supplierId: string; status: string; lines: { id: string; ingredientId: string; orderedQuantity: number; receivedQuantity: number; unit: string }[]; createdAt: string; updatedAt: string }[]; receipts: { id: string; branchId: string; purchaseOrderId: string; status: string; lines: { ingredientId: string; acceptedQuantity: number; damagedQuantity: number; rejectedQuantity: number; unit: string; note?: string }[]; confirmedAt?: string; createdAt: string }[]; stockBalances: { locationId: string; locationLabel: string; locationKind: string; ingredientId: string; quantity: number; unit: string; updatedAt: string; reconciliationRequired?: boolean }[]; stockRequests: { id: string; fromLocationId: string; toLocationId: string; status: string; lines: { ingredientId: string; requestedQuantity: number; approvedQuantity?: number; shippedQuantity?: number; receivedQuantity?: number; unit: string }[]; reason: string; createdAt: string; updatedAt: string }[]; dailyCounts: { id: string; branchId: string; businessDate: string; status: InventoryRecordStatus; lines: { ingredientId: string; openingQuantity: number; receivedQuantity: number; theoreticalSoldQuantity?: number; theoreticalSoldStatus: string; closingQuantity: number; varianceQuantity: number; unit: string }[]; submittedAt?: string; createdAt: string }[]; wastage: { id: string; branchId: string; ingredientId: string; quantity: number; unit: string; reason: string; standardPrice: number; value: number; status: InventoryRecordStatus; note?: string; createdAt: string }[]; ledger: { id: string; locationId: string; ingredientId: string; quantityDelta: number; unit: string; eventType: string; sourceType: string; sourceId: string; createdAt: string }[] };
 
-export type DashboardReport = { asOf: string; sourceUpdatedAt: string | null; freshness: 'FRESH' | 'STALE'; branchIds: string[]; branchSummaries: { branchId: string; lowStockCount: number; openPurchaseOrders: number; pendingStockRequests: number; incompleteTheoryCount: number; sourceCount: number }[]; summary: { stockValue: { value: number; unit: string; sourceCount: number }; lowStockCount: { value: number; unit: string; sourceCount: number }; openPurchaseOrders: { value: number; unit: string; sourceCount: number }; pendingStockRequests: { value: number; unit: string; sourceCount: number }; varianceValue: { value: number; unit: string; sourceCount: number }; wastageValue: { value: number; unit: string; sourceCount: number }; incompleteTheoryCount: { value: number; unit: string; sourceCount: number } }; lowStock: { locationId: string; ingredientId: string; quantity: number; reorderPoint: number; unit: string; status: 'LOW' | 'OUT' }[]; discrepancies: { locationId: string; ingredientId: string; projectedQuantity: number; ledgerQuantity: number; varianceQuantity: number; unit: string; status: 'MATCHED' | 'MISMATCH' }[]; wastageBreakdown: { key: string; value: number; sourceCount: number }[]; audit: { id: string; branchId?: string; actorId?: string; action: string; entityType: string; entityId: string; requestId: string; reason?: string; occurredAt: string }[] };
+export type DashboardReport = { asOf: string; sourceUpdatedAt: string | null; freshness: 'FRESH' | 'STALE'; branchIds: string[]; branchSummaries: { branchId: string; lowStockCount: number; openPurchaseOrders: number; pendingStockRequests: number; incompleteTheoryCount: number; sourceCount: number }[]; summary: { stockValue: { value: number; unit: string; sourceCount: number }; lowStockCount: { value: number; unit: string; sourceCount: number }; openPurchaseOrders: { value: number; unit: string; sourceCount: number }; pendingStockRequests: { value: number; unit: string; sourceCount: number }; varianceValue: { value: number; unit: string; sourceCount: number }; wastageValue: { value: number; unit: string; sourceCount: number }; pendingWastage?: { value: number; unit: string; sourceCount: number }; incompleteTheoryCount: { value: number; unit: string; sourceCount: number } }; lowStock: { locationId: string; ingredientId: string; quantity: number; reorderPoint: number; unit: string; status: 'LOW' | 'OUT' }[]; discrepancies: { locationId: string; ingredientId: string; projectedQuantity: number; ledgerQuantity: number; varianceQuantity: number; unit: string; status: 'MATCHED' | 'MISMATCH' }[]; wastageBreakdown: { key: string; value: number; sourceCount: number }[]; audit: { id: string; branchId?: string; actorId?: string; action: string; entityType: string; entityId: string; requestId: string; reason?: string; occurredAt: string }[] };
 
 export type FrontDoorStatus = { branchId: string; operatingState: 'OPEN' | 'PAUSED' | 'FULL' | 'CLOSED'; availableTables: number; queueSize: number; queueCapacity: number; estimatedWait: { min: number; max: number; unit: 'MINUTES' }; asOf: string; confidence: 'HIGH' | 'MEDIUM' | 'LOW'; limitations: string[] };
 
@@ -225,15 +244,30 @@ export function createApiClient(baseUrl: string, onUnauthorized?: (token: string
     login: (email: string, password: string) => request<LoginData>('/v1/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
     logout: (token: string) => request<{ revoked: boolean }>('/v1/auth/logout', { method: 'POST' }, token),
     me: async (token: string) => (await request<{ user: SessionUser }>('/v1/auth/me', {}, token)).user,
+    workspaceContext: (token: string) => request<{ user: SessionUser; branches: WorkspaceBranch[] }>('/v1/workspace/context', {}, token),
+    branchSetup: (token: string, branchId: string) => request<Branch>(`/v1/branches/${encodeURIComponent(branchId)}/setup`, {}, token),
+    branchMembers: (token: string, branchId: string) =>
+      request<BranchMember[]>(`/v1/branches/${encodeURIComponent(branchId)}/memberships`, {}, token),
+    membershipCommand: (token: string, branchId: string, action: string, key: string, input: { email?: string; roles?: string[]; reason?: string }) =>
+      request<unknown>(`/v1/branches/${encodeURIComponent(branchId)}/memberships/${action}`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input) }, token),
+    createStaffAccount: (token: string, branchId: string, input: StaffAccountInput, key: string) =>
+      request<BranchMember>(`/v1/branches/${encodeURIComponent(branchId)}/accounts`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input) }, token),
+    deactivateStaffAccount: (token: string, branchId: string, userId: string, reason: string, key: string) =>
+      request<{ userId: string; active: false }>(`/v1/branches/${encodeURIComponent(branchId)}/accounts/${encodeURIComponent(userId)}/deactivate`,
+        { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify({ reason }) }, token),
     overview: (token: string) => request<SetupOverview>('/v1/setup/overview', {}, token),
     floorBoard: (token: string, branchId: string) => request<FloorBoard>(`/v1/branches/${encodeURIComponent(branchId)}/floor`, {}, token),
     holdTable: (token: string, input: { branchId: string; tableId: string; partySize: number; minutes: number }) => request<{ id: string; tableId: string; expiresAt: string }>('/v1/table-holds', { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify(input) }, token),
     seatTable: (token: string, input: { branchId: string; tableId: string; partySize: number; sourceType: 'WALK_IN' | 'QUEUE' | 'RESERVATION'; sourceId?: string }) => request<FloorSession>('/v1/service-sessions', { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify(input) }, token),
     vacateSession: (token: string, sessionId: string) => request<FloorCleaning>(`/v1/service-sessions/${encodeURIComponent(sessionId)}/vacate`, { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() } }, token),
     transferSession: (token: string, sessionId: string, tableId: string) => request<FloorSession>(`/v1/service-sessions/${encodeURIComponent(sessionId)}/transfer`, { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify({ tableId }) }, token),
+    mergeSession: (token: string, sessionId: string, input: { targetSessionId: string; reason: string }, key: string) =>
+      request<FloorSession>(`/v1/service-sessions/${encodeURIComponent(sessionId)}/merge`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input) }, token),
     claimCleaning: (token: string, taskId: string) => request<FloorCleaning>(`/v1/cleaning-tasks/${encodeURIComponent(taskId)}/claim`, { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() } }, token),
     completeCleaning: (token: string, taskId: string) => request<FloorCleaning>(`/v1/cleaning-tasks/${encodeURIComponent(taskId)}/complete`, { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() } }, token),
     issueTableQr: (token: string, tableId: string) => request<{ token: string; expiresAt: string }>(`/v1/tables/${encodeURIComponent(tableId)}/qr-token`, { method: 'POST' }, token),
+    changeTableQr: (token: string, tableId: string, action: 'rotate' | 'revoke', reason: string, key: string) =>
+      request<{ token?: string; expiresAt?: string; revoked: boolean }>(`/v1/tables/${encodeURIComponent(tableId)}/token/${action}`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify({ reason }) }, token),
     createOrderDraft: (token: string, sessionId: string, input: { branchId: string; coursePolicy: 'AS_READY' | 'SERVE_TOGETHER'; lines: Array<{ menuItemId: string; quantity: number; modifierOptionIds?: string[]; allergenNote?: string; guestNote?: string }> }) => request<SessionOrder>(`/v1/service-sessions/${encodeURIComponent(sessionId)}/orders`, { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify(input) }, token),
     updateOrderDraft: (token: string, orderId: string, input: { coursePolicy: 'AS_READY' | 'SERVE_TOGETHER'; lines: Array<{ menuItemId: string; quantity: number; modifierOptionIds?: string[]; allergenNote?: string; guestNote?: string }> }) => request<SessionOrder>(`/v1/orders/${encodeURIComponent(orderId)}`, { method: 'PATCH', headers: { 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify(input) }, token),
     sendOrder: (token: string, orderId: string) => request<SessionOrder>(`/v1/orders/${encodeURIComponent(orderId)}/send`, { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() } }, token),
@@ -280,6 +314,8 @@ export function createApiClient(baseUrl: string, onUnauthorized?: (token: string
     commandQueue: (token: string, queueId: string, command: 'call' | 'seat' | 'cancel' | 'expire', reason?: string) => request<QueueEntry>(`/v1/foh/queues/${encodeURIComponent(queueId)}/${command}`, { method: 'POST', body: JSON.stringify({ reason }) }, token),
     reservations: (token: string, branchId: string, date?: string) => request<Reservation[]>(`/v1/reservations?branchId=${encodeURIComponent(branchId)}${date ? `&date=${encodeURIComponent(date)}` : ''}`, {}, token),
     commandReservation: (token: string, reservationId: string, command: 'confirm' | 'arrive' | 'no-show') => request<Reservation>(`/v1/reservations/${encodeURIComponent(reservationId)}/${command}`, { method: 'POST', headers: { 'Idempotency-Key': `reservation-${command}-${reservationId}-${crypto.randomUUID()}` } }, token),
+    rescheduleReservation: (token: string, reservationId: string, input: { reservedFor: string; durationMinutes: number; reason: string }, key: string) =>
+      request<Reservation>(`/v1/reservations/${encodeURIComponent(reservationId)}/reschedule`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input) }, token),
     createPurchaseOrder: (token: string, input: { branchId: string; supplierId: string; lines: { ingredientId: string; orderedQuantity: number; unit: string }[] }, idempotencyKey: string) => request<BohWorkspace['purchaseOrders'][number]>('/v1/purchase-orders', { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input) }, token),
     commandPurchaseOrder: (token: string, purchaseOrderId: string, command: 'send' | 'cancel', idempotencyKey: string) => request<BohWorkspace['purchaseOrders'][number]>(`/v1/purchase-orders/${purchaseOrderId}/${command}`, { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey } }, token),
     confirmGoodsReceipt: (token: string, input: { branchId: string; purchaseOrderId: string; lines: { ingredientId: string; acceptedQuantity: number; damagedQuantity: number; rejectedQuantity: number; unit: string; note?: string }[] }, idempotencyKey: string) => request<BohWorkspace['receipts'][number]>('/v1/goods-receipts/confirm', { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input) }, token),
@@ -288,6 +324,18 @@ export function createApiClient(baseUrl: string, onUnauthorized?: (token: string
     createDailyCount: (token: string, input: { branchId: string; businessDate: string; lines: { ingredientId: string; openingQuantity: number; receivedQuantity: number; theoreticalSoldQuantity?: number; closingQuantity: number; unit: string }[] }, idempotencyKey: string) => request<BohWorkspace['dailyCounts'][number]>('/v1/daily-counts', { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input) }, token),
     submitDailyCount: (token: string, countId: string, idempotencyKey: string) => request<BohWorkspace['dailyCounts'][number]>(`/v1/daily-counts/${countId}/submit`, { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey } }, token),
     createWastage: (token: string, input: { branchId: string; ingredientId: string; quantity: number; unit: string; reason: string; note?: string }, idempotencyKey: string) => request<BohWorkspace['wastage'][number]>('/v1/wastage', { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input) }, token),
-    submitWastage: (token: string, wastageId: string, idempotencyKey: string) => request<BohWorkspace['wastage'][number]>(`/v1/wastage/${wastageId}/submit`, { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey } }, token)
+    submitWastage: (token: string, wastageId: string, idempotencyKey: string) => request<BohWorkspace['wastage'][number]>(`/v1/wastage/${wastageId}/submit`, { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey } }, token),
+    reviewInventoryRecord: (token: string, kind: 'daily-counts' | 'wastage', id: string, action: 'approve' | 'reject', key: string, reason?: string) =>
+      request<{ id: string; status: string }>(`/v1/${kind}/${encodeURIComponent(id)}/${action}`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify({ reason }) }, token),
+    inventoryPeriod: (token: string, branchId: string, date: string) =>
+      request<InventoryPeriod>(`/v1/branches/${encodeURIComponent(branchId)}/inventory-periods/${encodeURIComponent(date)}`, {}, token),
+    changeInventoryPeriod: (token: string, branchId: string, date: string, action: 'lock' | 'reopen', reason: string, key: string) =>
+      request<InventoryPeriod>(`/v1/branches/${encodeURIComponent(branchId)}/inventory-periods/${encodeURIComponent(date)}/${action}`,
+        { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify({ reason }) }, token),
+    stockAdjustments: (token: string, branchId: string) => request<StockAdjustment[]>(`/v1/stock-adjustments?branchId=${encodeURIComponent(branchId)}`, {}, token),
+    createStockAdjustment: (token: string, input: StockAdjustmentInput, key: string) =>
+      request<StockAdjustment>('/v1/stock-adjustments', { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input) }, token),
+    commandStockAdjustment: (token: string, id: string, action: 'submit' | 'approve' | 'reject' | 'post', key: string, reason?: string) =>
+      request<StockAdjustment>(`/v1/stock-adjustments/${encodeURIComponent(id)}/${action}`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify({ reason }) }, token)
   };
 }

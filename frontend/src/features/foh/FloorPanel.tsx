@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
 import type { createApiClient, FloorBoard, FloorTable, MasterDataOverview, SessionOrder } from '../../lib/api';
 
-type Props = { api: ReturnType<typeof createApiClient>; token: string; branchId: string };
+type Props = { api: ReturnType<typeof createApiClient>; token: string; branchId: string; canManageQr: boolean };
 
 const statusLabel: Record<FloorTable['status'], string> = {
   READY: 'Sẵn sàng', HELD: 'Đang giữ bàn', BLOCKED: 'Tạm khóa', MAINTENANCE: 'Bảo trì', INACTIVE: 'Ngưng dùng',
   IN_USE: 'Đang phục vụ', WAITING_CLEANING: 'Chờ vệ sinh', CLEANING: 'Đang vệ sinh'
 };
 
-export function FloorPanel({ api, token, branchId }: Props) {
+export function FloorPanel({ api, token, branchId, canManageQr }: Props) {
   const [board, setBoard] = useState<FloorBoard | null>(null);
   const [partySize, setPartySize] = useState(2);
   const [busyId, setBusyId] = useState('');
@@ -18,7 +19,13 @@ export function FloorPanel({ api, token, branchId }: Props) {
   const [draft, setDraft] = useState<SessionOrder | null>(null);
   const checkoutKeys = useRef(new Map<string, string>());
   const [checkout, setCheckout] = useState('');
-  const [qrLink, setQrLink] = useState('');
+  const [qrLink, setQrLink] = useState<{ tableId: string; url: string; expiresAt: string } | null>(null);
+  const [qrCommand, setQrCommand] = useState<{ tableId: string; action: 'rotate' | 'revoke' } | null>(null);
+  const [qrNotice, setQrNotice] = useState('');
+  const qrKey = useRef<{ fingerprint: string; key: string } | null>(null);
+  const [mergeSource, setMergeSource] = useState('');
+  const [mergeNotice, setMergeNotice] = useState('');
+  const mergeKey = useRef<{ fingerprint: string; key: string } | null>(null);
   const [holdMinutes, setHoldMinutes] = useState(10);
   const [transferTargets, setTransferTargets] = useState<Record<string, string>>({});
 
@@ -94,27 +101,105 @@ export function FloorPanel({ api, token, branchId }: Props) {
     if (value === 'AS_READY' || value === 'SERVE_TOGETHER') void setCoursePolicy(value);
   }
 
-  async function issueQr(tableId: string) {
-    try { const issued = await api.issueTableQr(token, tableId); setQrLink(`${window.location.origin}/guest/table?token=${encodeURIComponent(issued.token)}`); }
-    catch (caught) { setError(caught instanceof Error ? caught.message : 'Không thể tạo QR cho bàn.'); }
+  function showQr(tableId: string, tableToken: string, expiresAt: string) {
+    const destination = new URL('/guest/table', import.meta.env.VITE_PUBLIC_WEB_ORIGIN || window.location.origin);
+    destination.searchParams.set('token', tableToken);
+    setQrLink({ tableId, url: destination.href, expiresAt });
+  }
+
+  async function changeQr(event: FormEvent<HTMLFormElement>, table: FloorTable, action: 'rotate' | 'revoke') {
+    event.preventDefault();
+    const reason = String(new FormData(event.currentTarget).get('reason')).trim();
+
+    if (reason.length < 3) {
+      setError('Nhập lý do có ít nhất 3 ký tự.');
+
+      return;
+    }
+
+    const fingerprint = JSON.stringify([table.id, action, reason]);
+
+    if (qrKey.current?.fingerprint !== fingerprint) qrKey.current = { fingerprint, key: crypto.randomUUID() };
+    const key = qrKey.current.key;
+    setQrNotice('');
+    await run(table.id, async () => {
+      const result = await api.changeTableQr(token, table.id, action, reason, key);
+
+      if (result.token && result.expiresAt) showQr(table.id, result.token, result.expiresAt);
+      else setQrLink((link) => link?.tableId === table.id ? null : link);
+      setQrCommand(null);
+      qrKey.current = null;
+      setQrNotice(action === 'rotate' ? `Đã đổi link QR bàn ${table.label}. Link trước đó đã hết hiệu lực.` : `Đã thu hồi link QR bàn ${table.label}.`);
+    });
+  }
+
+  async function mergeTables(event: FormEvent<HTMLFormElement>, table: FloorTable, sourceId: string) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const input = { targetSessionId: String(fields.get('target')), reason: String(fields.get('reason')).trim() };
+
+    if (!input.targetSessionId || input.reason.length < 3) {
+      setError('Chọn bàn đích và nhập lý do gộp bàn.');
+
+      return;
+    }
+
+    const fingerprint = JSON.stringify([sourceId, input]);
+
+    if (mergeKey.current?.fingerprint !== fingerprint) mergeKey.current = { fingerprint, key: crypto.randomUUID() };
+
+    const key = mergeKey.current.key;
+    setMergeNotice('');
+    await run(table.id, async () => {
+      const merged = await api.mergeSession(token, sourceId, input, key);
+      const label = board?.tables.find(({ id }) => id === merged.tableId)?.label ?? merged.tableId;
+      setMergeSource('');
+      mergeKey.current = null;
+      setMergeNotice(`Đã gộp bàn ${table.label} vào bàn ${label}. Bàn ${table.label} đang chờ vệ sinh.`);
+    });
   }
 
   return <section className="floor-panel panel" aria-labelledby="floor-title">
     <div className="section-heading"><div><h1 id="floor-title">Bàn &amp; vệ sinh</h1></div><button className="button button-secondary" onClick={() => void refresh()}>Cập nhật</button></div>
     <p className="section-lede" aria-live="polite">{stale ? 'Dữ liệu có thể đã cũ. Vui lòng thử lại.' : board ? `Cập nhật lúc ${new Date(board.asOf).toLocaleTimeString('vi-VN')}` : 'Đang tải trạng thái bàn…'}</p>
     {checkout && <p role="status">{checkout}</p>}
+    {qrNotice && <p role="status">{qrNotice}</p>}
+    {mergeNotice && <p role="status">{mergeNotice}</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="floor-inputs"><label className="floor-party">Số khách bàn mới<input type="number" min="1" max="30" value={partySize} onChange={(event) => setPartySize(Number(event.target.value))} /></label><label className="floor-party">Giữ bàn (phút)<input type="number" min="1" max="30" value={holdMinutes} onChange={(event) => setHoldMinutes(Number(event.target.value))} /></label></div>
     <div className="floor-grid">{board?.tables.map((table) => {
       const session = board.sessions.find((item) => item.tableId === table.id);
       const cleaning = board.cleaningTasks.find((item) => item.tableId === table.id);
 
+      const mergeTargets = session ? board.sessions.flatMap((candidate) => {
+        const destination = board.tables.find((item) => item.id === candidate.tableId);
+
+        return candidate.id !== session.id && destination && destination.capacity >= session.partySize + candidate.partySize
+          ? [{ id: candidate.id, label: destination.label, seats: destination.capacity - candidate.partySize }]
+          : [];
+      }) : [];
+
       return <article className="floor-table" key={table.id}>
         <div><strong>{table.label}</strong><span>{statusLabel[table.status]}</span></div>
         <p>{table.capacity} chỗ{table.accessibilityTags.length ? ` · ${table.accessibilityTags.join(', ')}` : ''}</p>
         {table.status === 'READY' && <><button disabled={busyId === table.id || partySize < 1 || partySize > table.capacity} onClick={() => void run(table.id, async () => { await api.seatTable(token, { branchId, tableId: table.id, partySize, sourceType: 'WALK_IN' }); })}>Xếp khách tại chỗ</button><button disabled={busyId === table.id || partySize < 1 || partySize > table.capacity || holdMinutes < 1 || holdMinutes > 30} onClick={() => void run(table.id, async () => { await api.holdTable(token, { branchId, tableId: table.id, partySize, minutes: holdMinutes }); })}>Giữ bàn {holdMinutes} phút</button></>}
         {table.status === 'HELD' && <button disabled={busyId === table.id || partySize < 1 || partySize > table.capacity} onClick={() => void run(table.id, async () => { await api.seatTable(token, { branchId, tableId: table.id, partySize, sourceType: 'WALK_IN' }); })}>Xếp khách (bàn đang giữ)</button>}
-        <button disabled={busyId === table.id} onClick={() => void issueQr(table.id)}>Tạo link QR bàn</button>
+        {session && <button disabled={Boolean(busyId)} onClick={() => void run(table.id, async () => {
+          const issued = await api.issueTableQr(token, table.id);
+          showQr(table.id, issued.token, issued.expiresAt);
+        })}>Tạo link QR bàn</button>}
+        {canManageQr && session && qrCommand?.tableId !== table.id && <div className="button-row">
+          <button disabled={Boolean(busyId)} onClick={() => setQrCommand({ tableId: table.id, action: 'rotate' })}>Đổi QR</button>
+          <button disabled={Boolean(busyId)} onClick={() => setQrCommand({ tableId: table.id, action: 'revoke' })}>Thu hồi QR</button>
+        </div>}
+        {canManageQr && session && qrCommand?.tableId === table.id && <form className="inline-confirm" key={qrCommand.action} onSubmit={(event) => void changeQr(event, table, qrCommand.action)}>
+          <p>Link đã chia sẻ của bàn {table.label} sẽ hết hiệu lực.</p>
+          <label>Lý do {qrCommand.action === 'rotate' ? 'đổi' : 'thu hồi'} QR<input name="reason" required minLength={3} maxLength={200} disabled={Boolean(busyId)} /></label>
+          <div className="button-row">
+            <button className="button button-danger" disabled={Boolean(busyId)}>{qrCommand.action === 'rotate' ? 'Đổi QR cho bàn' : 'Thu hồi QR của bàn'}</button>
+            <button type="button" disabled={Boolean(busyId)} onClick={() => setQrCommand(null)}>Đóng</button>
+          </div>
+        </form>}
         {session && <button disabled={Boolean(busyId)} onClick={() => void run(table.id, async () => {
           const key = checkoutKeys.current.get(session.id) ?? crypto.randomUUID();
           checkoutKeys.current.set(session.id, key);
@@ -124,6 +209,18 @@ export function FloorPanel({ api, token, branchId }: Props) {
         })}>Yêu cầu tính tiền</button>}
         {session && <button disabled={busyId === table.id} onClick={() => void run(table.id, async () => { await api.vacateSession(token, session.id); })}>Khách rời bàn</button>}
         {session && <label className="floor-party">Chuyển sang bàn<select value={transferTargets[session.id] ?? ''} onChange={(event) => setTransferTargets((current) => ({ ...current, [session.id]: event.target.value }))}><option value="">Chọn bàn trống</option>{board.tables.filter((candidate) => candidate.status === 'READY' && candidate.capacity >= session.partySize).map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.label} · {candidate.capacity} chỗ</option>)}</select><button disabled={!transferTargets[session.id] || busyId === table.id} onClick={() => void run(table.id, async () => { await api.transferSession(token, session.id, transferTargets[session.id]); })}>Chuyển bàn</button></label>}
+        {session && Boolean(mergeTargets.length) && mergeSource !== session.id &&
+          <button disabled={Boolean(busyId)} onClick={() => setMergeSource(session.id)}>Gộp vào bàn đang phục vụ</button>}
+        {session && mergeSource === session.id && <form className="inline-confirm" onSubmit={(event) => void mergeTables(event, table, session.id)}>
+          <p>Xử lý món, yêu cầu và hóa đơn còn mở ở bàn {table.label} trước khi gộp.</p>
+          <label>Bàn đích<select name="target" required disabled={Boolean(busyId)}>
+            <option value="">Chọn bàn đích</option>
+            {mergeTargets.map((target) => <option key={target.id} value={target.id}>{target.label} · còn {target.seats} chỗ</option>)}
+          </select></label>
+          <label>Lý do gộp bàn<input name="reason" required minLength={3} maxLength={200} disabled={Boolean(busyId)} /></label>
+          <div className="button-row"><button className="button button-primary" disabled={Boolean(busyId)}>Xác nhận gộp bàn</button>
+            <button type="button" disabled={Boolean(busyId)} onClick={() => setMergeSource('')}>Đóng</button></div>
+        </form>}
         {session && <label className="floor-party">Thêm món<select value="" disabled={Boolean(busyId)}
           onChange={(event) => { if (event.target.value) void addRound(session.id, event.target.value); }}>
           <option value="">Chọn món</option>
@@ -135,7 +232,11 @@ export function FloorPanel({ api, token, branchId }: Props) {
     })}</div>
     {board?.tables.length === 0 && <p>Chưa có bàn trong chi nhánh này.</p>}
     {draft && <aside className="floor-draft" aria-live="polite"><strong>{board?.tables.find((table) => table.id === board.sessions.find((session) => session.id === draft.serviceSessionId)?.tableId)?.label ?? 'Bàn'} · Lượt {draft.roundNumber} · {draft.status === 'DRAFT' ? 'Chưa gửi' : 'Đã gửi'}</strong><span>{draft.lines.map((line) => `${line.quantity}× ${line.itemName}`).join(' · ')}</span>{draft.status === 'DRAFT' && <><label className="floor-party">Cách phục vụ<select disabled={Boolean(busyId)} value={draft.coursePolicy} onChange={(event) => changeCoursePolicy(event.target.value)}><option value="AS_READY">Ra món khi sẵn sàng</option><option value="SERVE_TOGETHER">Ra cùng lúc</option></select></label><button disabled={Boolean(busyId)} onClick={() => void run(draft.id, async () => { setDraft(await api.sendOrder(token, draft.id)); })}>Gửi bếp và bar</button></>}</aside>}
-    {qrLink && <aside className="floor-draft"><strong>Link QR bàn</strong><a href={qrLink} target="_blank" rel="noreferrer">Mở trải nghiệm guest table QR</a></aside>}
+    {qrLink && board?.sessions.some((session) => session.tableId === qrLink.tableId) && <aside className="floor-draft">
+      <strong>QR bàn {board.tables.find((table) => table.id === qrLink.tableId)?.label}</strong>
+      <a href={qrLink.url} target="_blank" rel="noreferrer">Mở trang khách</a>
+      <span>Hết hạn lúc {new Date(qrLink.expiresAt).toLocaleString('vi-VN')}</span>
+    </aside>}
 
   </section>;
 }

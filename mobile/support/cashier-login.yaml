@@ -1,0 +1,37 @@
+appId: vn.luminex.operations
+---
+- assertVisible: Đăng nhập nhân viên
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn:
+          id: .*staff-email
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      # WKWebView exposes the static label followed by the matching input.
+      - tapOn:
+          text: ^Email công việc$
+          index: 1
+- inputText: native-cashier@luminex.local
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn:
+          id: .*staff-password
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          text: ^Mật khẩu$
+          index: 1
+- inputText: native-qa-cashier
+- hideKeyboard
+- tapOn: ^Đăng nhập$
+- extendedWaitUntil:
+    visible: Thu ngân thử nghiệm
+    timeout: 15000

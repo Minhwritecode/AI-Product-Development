@@ -1,0 +1,5 @@
+{
+  "compact": { "taxBps": 800, "serviceBps": 0, "cashierDiscountLimit": 0 },
+  "tableService": { "taxBps": 800, "serviceBps": 500, "cashierDiscountLimit": 5000 },
+  "multiLocation": { "taxBps": 1000, "serviceBps": 0, "cashierDiscountLimit": 0 }
+}
