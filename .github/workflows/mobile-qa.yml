@@ -67,7 +67,15 @@ jobs:
       - run: npm run mobile:sync --workspace frontend -- android
       - name: Build the debug APK
         working-directory: frontend/android
-        run: ./gradlew :app:assembleDebug --console=plain
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/gradle-android.log"
+          if ./gradlew :app:assembleDebug --console=plain 2>&1 | tee "$log"; then
+            exit 0
+          fi
+          grep -Fq 'Received status code 429' "$log"
+          sleep 20
+          ./gradlew :app:assembleDebug --console=plain
       - run: bash scripts/install-maestro.sh "$RUNNER_TEMP"
       - run: bash scripts/mobile-qa-api.sh "$RUNNER_TEMP/mobile-qa"
       - name: Enable emulator acceleration
