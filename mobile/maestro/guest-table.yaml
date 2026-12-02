@@ -12,9 +12,9 @@ name: Assigned table and invalid QR fallback
 - runFlow:
     when:
       platform: iOS
-      visible: Open
-    commands:
-      - tapOn: Open
+    file: ../support/ios-link-handoff.yaml
+    env:
+      LINK_TARGET: Bàn T01
 - extendedWaitUntil:
     visible: Bàn T01
     timeout: 15000
@@ -23,9 +23,9 @@ name: Assigned table and invalid QR fallback
 - runFlow:
     when:
       platform: iOS
-      visible: Open
-    commands:
-      - tapOn: Open
+    file: ../support/ios-link-handoff.yaml
+    env:
+      LINK_TARGET: .*Vui lòng quét lại mã tại bàn.*
 - extendedWaitUntil:
     visible: .*Vui lòng quét lại mã tại bàn.*
     timeout: 15000

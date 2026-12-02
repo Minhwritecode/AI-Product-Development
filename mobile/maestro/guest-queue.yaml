@@ -12,9 +12,9 @@ name: Guest front door and waitlist
 - runFlow:
     when:
       platform: iOS
-      visible: Open
-    commands:
-      - tapOn: Open
+    file: ../support/ios-link-handoff.yaml
+    env:
+      LINK_TARGET: Đang nhận khách
 - extendedWaitUntil:
     visible: Đang nhận khách
     timeout: 15000
