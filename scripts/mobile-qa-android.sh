@@ -26,6 +26,19 @@ fi
 adb devices -l
 adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' || true
 adb logcat -d -s Capacitor chromium | grep -oE 'net::ERR_[A-Z_]+|Uncaught [A-Za-z]+Error|UNIMPLEMENTED' | sort -u || true
+inspect_webview() {
+  local pid port
+  pid="$(adb shell pidof -s vn.luminex.operations | tr -d '\r' || true)"
+  if [[ "$pid" =~ ^[0-9]+$ ]] && port="$(adb forward tcp:0 "localabstract:webview_devtools_remote_$pid")"; then
+    node scripts/mobile-qa-android-webview.mjs "$port" || true
+    adb forward --remove "tcp:$port" || true
+  fi
+}
+inspect_webview
+adb shell am force-stop vn.luminex.operations
+adb shell am start -W -a android.intent.action.VIEW -d 'luminex://open/guest?branchId=branch_central' -p vn.luminex.operations || true
+sleep 2
+inspect_webview
 node --input-type=module - "$directory/mobile-qa" <<'JS'
 import { glob, readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
