@@ -3,6 +3,9 @@ name: Cashier login, limited deep link and logout
 ---
 - launchApp:
     clearState: true
+- extendedWaitUntil:
+    visible: Đăng nhập nhân viên
+    timeout: 30000
 - openLink: luminex://open/staff/inventory
 - runFlow:
     when:
