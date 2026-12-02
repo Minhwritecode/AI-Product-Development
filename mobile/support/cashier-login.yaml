@@ -1,0 +1,14 @@
+appId: vn.luminex.operations
+---
+- assertVisible: Đăng nhập nhân viên
+- tapOn:
+    id: .*staff-email
+- inputText: native-cashier@luminex.local
+- tapOn:
+    id: .*staff-password
+- inputText: native-qa-cashier
+- hideKeyboard
+- tapOn: ^Đăng nhập$
+- extendedWaitUntil:
+    visible: Thu ngân thử nghiệm
+    timeout: 15000

@@ -1,0 +1,27 @@
+appId: vn.luminex.operations
+name: Guest front door and waitlist
+---
+- launchApp:
+    clearState: true
+- openLink: luminex://open/guest?branchId=branch_central
+- runFlow:
+    when:
+      platform: iOS
+      visible: Open
+    commands:
+      - tapOn: Open
+- extendedWaitUntil:
+    visible: Đang nhận khách
+    timeout: 15000
+- tapOn: EN
+- scrollUntilVisible:
+    element:
+      text: Join the queue.*
+    direction: DOWN
+- tapOn: Join the queue.*
+- assertVisible: QUEUE CODE
+- scrollUntilVisible:
+    element: Leave the queue
+    direction: DOWN
+- tapOn: Leave the queue
+- assertVisible: You left the queue.

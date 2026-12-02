@@ -1,0 +1,25 @@
+appId: vn.luminex.operations
+name: Cashier login, limited deep link and logout
+---
+- launchApp:
+    clearState: true
+- openLink: luminex://open/staff/inventory
+- runFlow:
+    when:
+      platform: iOS
+      visible: Open
+    commands:
+      - tapOn: Open
+- runFlow: ../support/cashier-login.yaml
+- assertNotVisible: Báo cáo kho
+- tapOn: Đăng xuất
+- extendedWaitUntil:
+    visible: Bạn đã đăng xuất.
+    timeout: 15000
+- runFlow: ../support/cashier-login.yaml
+- runScript: ../support/revoke-cashier.js
+- launchApp
+- extendedWaitUntil:
+    visible: Phiên đã hết hạn hoặc đã được thu hồi.*
+    timeout: 15000
+- assertVisible: Đăng nhập nhân viên

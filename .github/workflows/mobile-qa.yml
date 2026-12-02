@@ -1,0 +1,125 @@
+name: Native mobile QA
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/mobile-qa.yml'
+      - 'mobile/**'
+      - 'scripts/*maestro*'
+      - 'scripts/mobile-qa-*'
+      - 'frontend/**'
+      - 'backend/**'
+      - 'package-lock.json'
+  push:
+    branches: [main, codex/release-readiness]
+    paths:
+      - '.github/workflows/mobile-qa.yml'
+      - 'mobile/**'
+      - 'scripts/*maestro*'
+      - 'scripts/mobile-qa-*'
+      - 'frontend/**'
+      - 'backend/**'
+      - 'package-lock.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-qa-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LUMINEX_MOBILE_QA: 'true'
+  VITE_API_BASE_URL: http://localhost:15080/api
+  MAESTRO_CLI_NO_ANALYTICS: 'true'
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: luminex_mobile_qa
+          POSTGRES_PASSWORD: mobile-qa-only
+        ports:
+          - 15439:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d luminex_mobile_qa"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - run: npm ci
+      - run: npm run build --workspace backend
+      - run: npm run mobile:sync --workspace frontend -- android
+      - run: bash scripts/install-maestro.sh "$RUNNER_TEMP"
+      - run: bash scripts/mobile-qa-api.sh "$RUNNER_TEMP/mobile-qa"
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run Maestro on Android
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          script: bash scripts/mobile-qa-android.sh "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: maestro-android-results
+          path: ${{ runner.temp }}/mobile-qa/junit*.xml
+          if-no-files-found: ignore
+
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci
+      - run: npm run build --workspace backend
+      - run: npm run mobile:sync --workspace frontend -- ios
+      - run: bash scripts/install-maestro.sh "$RUNNER_TEMP"
+      - name: Start disposable PostgreSQL
+        run: |
+          brew list postgresql@18 >/dev/null 2>&1 || brew install postgresql@18
+          pg="$(brew --prefix postgresql@18)/bin"
+          printf '%s\n' mobile-qa-only > "$RUNNER_TEMP/pg-fixture-password"
+          "$pg/initdb" -D "$RUNNER_TEMP/mobile-postgres" -U postgres --auth=scram-sha-256 --pwfile="$RUNNER_TEMP/pg-fixture-password"
+          "$pg/pg_ctl" -D "$RUNNER_TEMP/mobile-postgres" -o '-p 15439 -h 127.0.0.1' -w start
+          PGPASSWORD=mobile-qa-only "$pg/createdb" -h 127.0.0.1 -p 15439 -U postgres luminex_mobile_qa
+      - run: bash scripts/mobile-qa-api.sh "$RUNNER_TEMP/mobile-qa"
+      - name: Build and test on an iPhone simulator
+        run: bash scripts/mobile-qa-ios.sh "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: maestro-ios-results
+          path: ${{ runner.temp }}/mobile-qa/junit*.xml
+          if-no-files-found: ignore

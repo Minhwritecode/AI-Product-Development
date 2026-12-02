@@ -87,6 +87,18 @@
 
 ### Nghiệm thu thiết bị
 
+Workflow **Native mobile QA** chạy Maestro trên Android Emulator và iPhone
+Simulator khi thay đổi mobile, frontend hoặc backend. Hai job build app từ
+cùng mã nguồn và khởi tạo PostgreSQL tạm riêng. Maestro chạy hàng chờ song ngữ,
+QR đúng bàn và mã lỗi, đăng nhập Thu ngân, giới hạn deep link, đăng xuất và
+thu hồi tài khoản đang đăng nhập. Android có thêm bước bật chế độ máy bay,
+xem dữ liệu cũ rồi thử lại. Báo cáo JUnit nằm trong artifact của từng job.
+[Maestro CLI](https://docs.maestro.dev/maestro-cli)
+
+Build kiểm thử dùng API loopback qua `LUMINEX_MOBILE_QA=true` và
+`VITE_API_BASE_URL=http://localhost:15080/api`. Android chuyển tiếp cổng bằng
+`adb reverse`. Build staging dùng origin HTTPS và signing theo nền tảng.
+
 Build debug từ commit dự kiến đưa lên staging. Dùng URL API HTTPS và origin QR
 của staging khi đồng bộ Capacitor.
 
@@ -112,6 +124,8 @@ bản nghiệm thu. Chạy trên ít nhất một Android và một iPhone thự
 
 Build debug xác nhận dự án native đóng gói được. Bản ký nội bộ, camera, App
 Links hoặc Universal Links và push cần bằng chứng thiết bị tương ứng.
+Maestro CLI hỗ trợ Android vật lý. iPhone thật cần nghiệm thu riêng, gồm cả
+tắt mạng và quét QR bằng camera. [Maestro cho Android](https://docs.maestro.dev/get-started/supported-platform/android) · [Maestro cho iOS](https://docs.maestro.dev/get-started/supported-platform/ios)
 
 ## Nghiệm thu trước khi mở pilot
 
