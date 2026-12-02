@@ -35,6 +35,16 @@ await post('/service-sessions', { branchId: 'branch_central', tableId: 'table_01
 
 const table = await post('/tables/table_01/qr-token', undefined, admin.token);
 
+const menu = await fetch(`${api}/guest/table-menu`, {
+  headers: { 'x-table-token': table.token }, signal: AbortSignal.timeout(10000)
+});
+
+const menuBody = await menu.json();
+
+assert.equal(menu.status, 200, `QR fixture menu lookup, request ${menuBody.meta?.requestId ?? 'unknown'}`);
+
+assert.equal(menuBody.data.tableId, 'table_01', 'QR fixture resolves to its assigned table');
+
 await writeFile(join(output, 'table-token'), table.token, { mode: 0o600 });
 
 await writeFile(join(output, 'cashier-id'), cashier.userId, { mode: 0o600 });

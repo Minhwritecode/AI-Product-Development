@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import type { FrontDoorStatus, QueueEntry } from '../../lib/api';
 
 type GuestApi = {
@@ -12,11 +12,36 @@ type Props = { api: GuestApi; branchId: string };
 
 const savedQueueKey = (branchId: string) => `luminex.guest.queue.${branchId}`;
 
+function waiting(entry: QueueEntry) {
+  return entry.status === 'WAITING' || entry.status === 'CALLED';
+}
+
+function readQueue(branchId: string): QueueEntry | null {
+  try {
+    const saved = sessionStorage.getItem(savedQueueKey(branchId));
+
+    if (!saved) return null;
+    // SAFETY: The app writes the value and validates its branch and identifiers before reuse.
+    const entry = JSON.parse(saved) as QueueEntry;
+
+    return entry?.branchId === branchId && entry.id && entry.accessToken &&
+      Object.keys(queueStatusCopy).includes(entry.status) && entry.status !== 'LEFT' ? entry : null;
+  } catch {
+    return null;
+  }
+}
+
 const operatingStateCopy: Record<FrontDoorStatus['operatingState'], { vi: string; en: string; icon: string }> = {
   OPEN: { vi: 'Đang nhận khách', en: 'Accepting guests', icon: '✓' },
   PAUSED: { vi: 'Tạm dừng nhận khách', en: 'Temporarily paused', icon: 'Ⅱ' },
   FULL: { vi: 'Đã đủ chỗ chờ', en: 'Queue is full', icon: '!' },
   CLOSED: { vi: 'Ngoài giờ phục vụ', en: 'Currently closed', icon: '×' }
+};
+
+const confidenceCopy = {
+  HIGH: { vi: 'cao', en: 'high' },
+  MEDIUM: { vi: 'trung bình', en: 'moderate' },
+  LOW: { vi: 'thấp', en: 'low' }
 };
 
 const queueStatusCopy: Record<QueueEntry['status'], { vi: string; en: string }> = {
@@ -34,12 +59,12 @@ function StatusMark({ state, label }: { state: FrontDoorStatus['operatingState']
   return <span className={`status-mark status-mark-${state.toLowerCase()}`} title={label} aria-label={label}>{copy.icon}</span>;
 }
 
-function GuestQueueResult({ entry, isVi, submitting, onLeave, onRefresh, stale, lastUpdatedAt }: { entry: QueueEntry; isVi: boolean; submitting: boolean; onLeave: () => void; onRefresh: () => void; stale: boolean; lastUpdatedAt: string | null }) {
+function GuestQueueResult({ entry, isVi, submitting, onLeave, onRefresh, stale, lastUpdatedAt, error }: { entry: QueueEntry; isVi: boolean; submitting: boolean; onLeave: () => void; onRefresh: () => void; stale: boolean; lastUpdatedAt: string | null; error: string }) {
   const copy = queueStatusCopy[entry.status];
   const called = entry.status === 'CALLED';
 
   return <section className="guest-result" aria-live="polite">
-    <span className="micro-label">{isVi ? 'MÃ HÀNG CHỜ' : 'QUEUE CODE'}</span>
+    <span id="guest-title" className="micro-label">{isVi ? 'MÃ HÀNG CHỜ' : 'QUEUE CODE'}</span>
     <strong className="queue-code">{entry.queueCode}</strong>
     <p>{called ? (isVi ? 'Đến lượt bạn. Vui lòng gặp Host.' : 'Your table is ready. Please see the Host.') : entry.status === 'LEFT' ? (isVi ? 'Bạn đã rời hàng chờ.' : 'You left the queue.') : (isVi ? 'Đã ghi nhận. Giữ màn hình này để theo dõi.' : 'You are in line. Keep this screen to follow your status.')}</p>
     <div className="guest-status-card">
@@ -50,10 +75,11 @@ function GuestQueueResult({ entry, isVi, submitting, onLeave, onRefresh, stale, 
       <span className={stale ? 'freshness-stale' : 'freshness-fresh'}>{stale ? (isVi ? 'Dữ liệu có thể đã cũ' : 'Data may be stale') : (isVi ? 'Đã cập nhật' : 'Updated')}</span>
       <span>{lastUpdatedAt ? new Date(lastUpdatedAt).toLocaleTimeString(isVi ? 'vi-VN' : 'en-US', { hour: '2-digit', minute: '2-digit' }) : '—'}</span>
     </div>
-    <div className="guest-result-actions">
-      {['WAITING', 'CALLED'].includes(entry.status) && <button className="guest-secondary" onClick={onLeave} disabled={submitting}>{submitting ? '…' : isVi ? 'Rời hàng chờ' : 'Leave the queue'}</button>}
+    {error && <p className="guest-error" role="alert">{error}</p>}
+    {waiting(entry) && <div className="guest-result-actions">
+      <button className="guest-secondary" onClick={onLeave} disabled={submitting}>{submitting ? '…' : isVi ? 'Rời hàng chờ' : 'Leave the queue'}</button>
       <button className="guest-text-button" onClick={onRefresh} disabled={submitting}>{isVi ? 'Cập nhật lại' : 'Retry update'}</button>
-    </div>
+    </div>}
   </section>;
 }
 
@@ -65,60 +91,63 @@ export function GuestFrontDoor({ api, branchId }: Props) {
   const [notificationOptIn, setNotificationOptIn] = useState(false);
   const [contact, setContact] = useState('');
   const [status, setStatus] = useState<FrontDoorStatus | null>(null);
-  const [entry, setEntry] = useState<QueueEntry | null>(null);
+  const [entry, setEntry] = useState(() => readQueue(branchId));
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [stale, setStale] = useState(false);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const currentEntry = useRef(entry);
+  const refreshing = useRef(false);
+  const joinAttempt = useRef<{ input: string; key: string } | null>(null);
 
-  async function refresh(savedEntry = entry) {
+  function saveEntry(next: QueueEntry) {
+    currentEntry.current = next;
+    setEntry(next);
+    setLastUpdatedAt(new Date().toISOString());
+    const key = savedQueueKey(branchId);
+
+    if (next.status === 'LEFT') sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, JSON.stringify(next));
+  }
+
+  async function refresh() {
+    const tracked = currentEntry.current;
+
+    if (refreshing.current || (tracked && !waiting(tracked))) return;
+    refreshing.current = true;
+
     try {
-      const nextStatus = await api.frontDoorStatus(branchId);
-      setStatus(nextStatus);
+      if (tracked) {
+        const next = await api.guestQueue(tracked.id, tracked.accessToken);
 
-      if (savedEntry) {
-        const nextEntry = await api.guestQueue(savedEntry.id, savedEntry.accessToken);
-        setEntry(nextEntry);
-        sessionStorage.setItem(savedQueueKey(branchId), JSON.stringify(nextEntry));
+        if (currentEntry.current !== tracked) return;
+        saveEntry(next);
+      } else {
+        const next = await api.frontDoorStatus(branchId);
+        setStatus(next);
       }
 
       setStale(false);
-      setLastUpdatedAt(new Date().toISOString());
-      setError('');
-    } catch (caught) {
-      setStale(true);
-      setError(caught instanceof Error ? caught.message : 'Không thể cập nhật tình trạng.');
+    } catch {
+      if (currentEntry.current === tracked) setStale(true);
     } finally {
+      refreshing.current = false;
       setLoading(false);
     }
   }
 
   useEffect(() => {
-    const key = savedQueueKey(branchId);
-    const saved = sessionStorage.getItem(key);
-    let savedEntry: QueueEntry | undefined;
-
-    if (saved) {
-      try {
-        // SAFETY: The value is written by this component, parsed inside a try/catch, and validated against the active branch and required identifiers below.
-        savedEntry = JSON.parse(saved) as QueueEntry;
-
-        if (savedEntry.branchId !== branchId || !savedEntry.id || !savedEntry.accessToken) throw new Error('Invalid branch queue session');
-        setEntry(savedEntry);
-      } catch {
-        sessionStorage.removeItem(key);
-      }
-    }
-
-    void refresh(savedEntry);
-    const interval = window.setInterval(() => void refresh(savedEntry), 15000);
+    void refresh();
+    const interval = window.setInterval(() => void refresh(), 15000);
 
     return () => window.clearInterval(interval);
   }, [branchId]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+
+    if (submitting || stale || status?.operatingState !== 'OPEN' || currentEntry.current) return;
     setSubmitting(true);
     setError('');
 
@@ -129,13 +158,18 @@ export function GuestFrontDoor({ api, branchId }: Props) {
       return;
     }
 
+    const input = { branchId, partySize, timeBudgetMinutes, language, nickname: nickname.trim() || undefined, notificationOptIn, contact: notificationOptIn ? contact.trim() : undefined };
+    const fingerprint = JSON.stringify(input);
+
+    if (joinAttempt.current?.input !== fingerprint) joinAttempt.current = { input: fingerprint, key: `guest-${crypto.randomUUID()}` };
+
     try {
-      const next = await api.joinQueue({ branchId, partySize, timeBudgetMinutes, language, nickname: nickname.trim() || undefined, notificationOptIn, contact: notificationOptIn ? contact.trim() : undefined }, `guest-${crypto.randomUUID()}`);
-      setEntry(next);
-      sessionStorage.setItem(savedQueueKey(branchId), JSON.stringify(next));
-      await refresh(next);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Không thể vào hàng chờ.');
+      const next = await api.joinQueue(input, joinAttempt.current.key);
+      joinAttempt.current = null;
+      saveEntry(next);
+      setStale(false);
+    } catch {
+      setError(language === 'vi' ? 'Chưa xác nhận được lượt chờ. Thử gửi lại hoặc báo nhân viên.' : 'We could not confirm your place in line. Try again or ask the staff.');
     } finally {
       setSubmitting(false);
     }
@@ -148,40 +182,42 @@ export function GuestFrontDoor({ api, branchId }: Props) {
     setError('');
 
     try {
-      const next = await api.leaveQueue(entry.id, entry.accessToken, `leave-${crypto.randomUUID()}`);
-      setEntry(next);
-      sessionStorage.removeItem(savedQueueKey(branchId));
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Không thể rời hàng chờ.');
+      const next = await api.leaveQueue(entry.id, entry.accessToken, `leave-${entry.id}`);
+      saveEntry(next);
+      setStale(false);
+    } catch {
+      setError(language === 'vi' ? 'Chưa xác nhận rời hàng chờ. Thử lại hoặc báo nhân viên.' : 'We could not confirm that you left the queue. Try again or ask the staff.');
     } finally {
       setSubmitting(false);
     }
   }
 
   const isVi = language === 'vi';
-  const closed = status && status.operatingState !== 'OPEN';
+  const closed = status?.operatingState !== 'OPEN';
   const stateCopy = status ? operatingStateCopy[status.operatingState] : null;
 
-  return <main className="guest-page"><div className="guest-orb" aria-hidden="true" /><section className="guest-card" aria-labelledby="guest-title">
-    <header className="guest-header"><span className="guest-brand">LUMINEX</span><div className="language-toggle" role="group" aria-label="Language"><button className={isVi ? 'active' : ''} onClick={() => setLanguage('vi')}>VI</button><button className={!isVi ? 'active' : ''} onClick={() => setLanguage('en')}>EN</button></div></header>
-    {entry ? <GuestQueueResult entry={entry} isVi={isVi} submitting={submitting} onLeave={() => void leave()} onRefresh={() => void refresh(entry)} stale={stale} lastUpdatedAt={lastUpdatedAt} /> : <>
-      <span className="micro-label">FRONT-DOOR QR · {isVi ? 'CHÀO MỪNG' : 'WELCOME'}</span>
-      <h1 id="guest-title">{isVi ? <>Biết trước,<br /><em>chờ đúng lúc.</em></> : <>Know before you wait,<br /><em>arrive with ease.</em></>}</h1>
-      <p className="guest-copy">{isVi ? 'Xem tình trạng bàn theo thời gian thực. Không cần tải app hay tạo tài khoản.' : 'See the live table situation. No app or account required.'}</p>
-      {loading ? <div className="guest-loading" aria-live="polite"><span className="spinner" />{isVi ? 'Đang kiểm tra bàn…' : 'Checking tables…'}</div> : <>
-        <div className={`guest-availability state-${status?.operatingState.toLowerCase()}`} aria-live="polite"><div><StatusMark state={status?.operatingState ?? 'CLOSED'} label={stateCopy ? (isVi ? stateCopy.vi : stateCopy.en) : 'Loading'} />{stateCopy ? (isVi ? stateCopy.vi : stateCopy.en) : '—'}</div><strong>{status?.availableTables ?? 0}</strong><span>{isVi ? 'bàn sẵn sàng' : 'tables ready'} · {status ? new Date(status.asOf).toLocaleTimeString(isVi ? 'vi-VN' : 'en-US', { hour: '2-digit', minute: '2-digit' }) : '—'}</span></div>
+  return <main className="guest-page"><div className="guest-orb" aria-hidden="true" /><section className="guest-card guest-front-door" aria-labelledby="guest-title">
+    <header className="guest-header"><span className="guest-brand">LUMINEX</span><div className="language-toggle" role="group" aria-label={isVi ? 'Ngôn ngữ' : 'Language'}><button aria-pressed={isVi} className={isVi ? 'active' : ''} onClick={() => setLanguage('vi')}>VI</button><button aria-pressed={!isVi} className={!isVi ? 'active' : ''} onClick={() => setLanguage('en')}>EN</button></div></header>
+    {entry ? <GuestQueueResult entry={entry} isVi={isVi} submitting={submitting} onLeave={() => void leave()} onRefresh={() => void refresh()} stale={stale} lastUpdatedAt={lastUpdatedAt} error={error} /> : <>
+      <h1 id="guest-title">{isVi ? 'Tình trạng bàn' : 'Table availability'}</h1>
+      {loading ? <div className="guest-loading" role="status"><span className="spinner" />{isVi ? 'Đang kiểm tra bàn…' : 'Checking tables…'}</div> : status && stateCopy ? <>
+        <div className={`guest-availability state-${status.operatingState.toLowerCase()}`} aria-live="polite"><div><StatusMark state={status.operatingState} label={isVi ? stateCopy.vi : stateCopy.en} />{isVi ? stateCopy.vi : stateCopy.en}</div><strong>{status.availableTables}</strong><span>{isVi ? 'bàn sẵn sàng' : 'tables ready'} · {new Date(status.asOf).toLocaleTimeString(isVi ? 'vi-VN' : 'en-US', { hour: '2-digit', minute: '2-digit' })}</span></div>
+        <p className="guest-note">{isVi ? 'Thời gian chờ dự kiến' : 'Estimated wait'} {status.estimatedWait.min}–{status.estimatedWait.max} {isVi ? 'phút' : 'min'}. {isVi ? 'Độ tin cậy' : 'Confidence'} {confidenceCopy[status.confidence][language]}. {isVi ? 'Nhân viên sẽ xác nhận khi có bàn.' : 'The host will confirm when a table is ready.'}</p>
         <div className="guest-refresh-meta" role="status"><span className={stale ? 'freshness-stale' : 'freshness-fresh'}>{stale ? (isVi ? 'Dữ liệu có thể đã cũ' : 'Data may be stale') : (isVi ? 'Trạng thái mới nhất' : 'Latest status')}</span><button className="guest-text-button" onClick={() => void refresh()}>{isVi ? 'Cập nhật lại' : 'Retry'}</button></div>
         <form className="guest-form" onSubmit={submit}>
-          <label>{isVi ? 'Ngôn ngữ phục vụ' : 'Service language'}<div className="guest-choice-row"><button type="button" className={isVi ? 'selected' : ''} onClick={() => setLanguage('vi')}>Tiếng Việt</button><button type="button" className={!isVi ? 'selected' : ''} onClick={() => setLanguage('en')}>English</button></div></label>
-          <div className="guest-form-grid"><label>{isVi ? 'Số khách' : 'Party size'}<input type="number" min="1" max="20" required value={partySize} aria-invalid={partySize < 1 || partySize > 20} onChange={(event) => setPartySize(Number(event.target.value))} /></label><label>{isVi ? 'Bạn có thể chờ' : 'I can wait'}<select value={timeBudgetMinutes} onChange={(event) => setTimeBudgetMinutes(Number(event.target.value))}><option value={30}>30 phút</option><option value={45}>45 phút</option><option value={60}>60 phút</option><option value={90}>90 phút</option></select></label></div>
+          <div className="guest-form-grid"><label>{isVi ? 'Số khách' : 'Party size'}<input type="number" min="1" max="20" required value={partySize} aria-invalid={partySize < 1 || partySize > 20} onChange={(event) => setPartySize(Number(event.target.value))} /></label><label>{isVi ? 'Bạn có thể chờ' : 'I can wait'}<select value={timeBudgetMinutes} onChange={(event) => setTimeBudgetMinutes(Number(event.target.value))}>{[30, 45, 60, 90].map((minutes) => <option key={minutes} value={minutes}>{minutes} {isVi ? 'phút' : 'min'}</option>)}</select></label></div>
+          {status.estimatedWait.max > timeBudgetMinutes && <p className="field-help">{isVi ? 'Bạn có thể phải chờ lâu hơn thời gian đã chọn. Hãy hỏi nhân viên nếu bạn cần đi sớm.' : 'The wait may exceed your budget. Ask the staff if you need to leave soon.'}</p>}
           <label>{isVi ? 'Tên gọi (không bắt buộc)' : 'Name (optional)'}<input value={nickname} onChange={(event) => setNickname(event.target.value)} maxLength={60} placeholder={isVi ? 'Ví dụ: Minh' : 'e.g. Alex'} /></label>
           <label className="guest-checkbox"><input type="checkbox" checked={notificationOptIn} onChange={(event) => setNotificationOptIn(event.target.checked)} />{isVi ? 'Nhận thông báo khi đến lượt (tùy chọn)' : 'Notify me when it is my turn (optional)'}</label>
           {notificationOptIn && <label>{isVi ? 'Số điện thoại hoặc email' : 'Phone number or email'}<input required value={contact} onChange={(event) => setContact(event.target.value)} maxLength={160} placeholder={isVi ? 'Nhập để nhận thông báo' : 'Only needed for notifications'} /><small className="field-help">{isVi ? 'Chỉ dùng cho queue này; không cần tạo tài khoản.' : 'Used only for this queue; no account required.'}</small></label>}
           {error && <p className="guest-error" role="alert">{error}</p>}
-          <button className="guest-primary" disabled={submitting || Boolean(closed)}>{submitting ? (isVi ? 'Đang ghi nhận…' : 'Joining…') : closed ? (isVi ? 'Hiện chưa nhận khách' : 'Not accepting guests') : (isVi ? 'Vào hàng chờ' : 'Join the queue')}<span aria-hidden="true">→</span></button>
+          <button className="guest-primary" disabled={submitting || closed || stale}>{submitting ? (isVi ? 'Đang ghi nhận…' : 'Joining…') : closed ? (isVi ? 'Hiện chưa nhận khách' : 'Not accepting guests') : (isVi ? 'Vào hàng chờ' : 'Join the queue')}<span aria-hidden="true">→</span></button>
         </form>
-        <p className="guest-note">{status ? status.estimatedWait.min === 0 ? (isVi ? 'Có bàn hiện tại; Host sẽ xác nhận chỗ phù hợp.' : 'Tables may be available; the Host confirms the best fit.') : `${isVi ? 'Thời gian chờ dự kiến' : 'Estimated wait'}: ${status.estimatedWait.min}–${status.estimatedWait.max} ${isVi ? 'phút' : 'min'} · ${status.confidence.toLowerCase()} confidence.` : (isVi ? 'Chưa có dữ liệu; thử cập nhật lại.' : 'No availability data yet; try again.')}</p>
+      </> : <>
+        <p className="guest-copy" role="status">{isVi ? 'Chưa tải được tình trạng bàn.' : 'Table availability is unavailable.'}</p>
+        <button className="guest-primary" onClick={() => void refresh()}>{isVi ? 'Cập nhật lại' : 'Retry'}</button>
       </>}
     </>}
+    <p className="guest-note">{isVi ? 'Cần hỗ trợ? Hỏi nhân viên tại cửa.' : 'Need help? Ask a staff member at the entrance.'}</p>
   </section></main>;
 }

@@ -89,7 +89,8 @@ jobs:
           api-level: 36
           system-image-api-level: 34
           arch: x86_64
-          target: google_apis
+          # The Android 14 AOSP image avoids the Pixel Launcher in the Google APIs image.
+          target: default
           emulator-build: 15081367 # Android Emulator 36.5.10 stable
           profile: pixel_5
           emulator-options: -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim
@@ -98,7 +99,9 @@ jobs:
         if: always()
         with:
           name: maestro-android-results
-          path: ${{ runner.temp }}/mobile-qa/junit*.xml
+          path: |
+            ${{ runner.temp }}/mobile-qa/junit*.xml
+            ${{ runner.temp }}/mobile-qa/maestro/**/*.png
           if-no-files-found: ignore
 
   ios:
@@ -107,6 +110,8 @@ jobs:
       cancel-in-progress: true
     runs-on: macos-15
     timeout-minutes: 35
+    env:
+      VITE_API_BASE_URL: http://127.0.0.1:15080/api
     steps:
       - uses: actions/checkout@v4
         with:
@@ -140,5 +145,7 @@ jobs:
         if: always()
         with:
           name: maestro-ios-results
-          path: ${{ runner.temp }}/mobile-qa/junit*.xml
+          path: |
+            ${{ runner.temp }}/mobile-qa/junit*.xml
+            ${{ runner.temp }}/mobile-qa/maestro/**/*.png
           if-no-files-found: ignore

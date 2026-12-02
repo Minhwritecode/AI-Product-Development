@@ -3,13 +3,18 @@ name: Cashier login, limited deep link and logout
 ---
 - launchApp:
     clearState: true
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - stopApp
 - openLink: luminex://open/staff/inventory
 - runFlow:
     when:
       platform: iOS
-      visible: Open
-    commands:
-      - tapOn: Open
+    file: ../support/ios-link-handoff.yaml
+    env:
+      LINK_TARGET: Đăng nhập nhân viên
 - runFlow: ../support/cashier-login.yaml
 - assertNotVisible: Báo cáo kho
 - scrollUntilVisible:

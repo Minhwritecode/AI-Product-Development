@@ -357,7 +357,11 @@ function App() {
     return tableToken ? <WorkspaceLoadBoundary><GuestTableMenu api={api} token={tableToken} /></WorkspaceLoadBoundary> : <main className="guest-page"><section className="guest-card"><p className="guest-error">Mã QR bàn không hợp lệ.</p></section></main>;
   }
 
-  if (window.location.pathname.startsWith('/guest')) return <WorkspaceLoadBoundary><GuestFrontDoor api={api} branchId={new URLSearchParams(window.location.search).get('branchId') ?? 'branch_central'} /></WorkspaceLoadBoundary>;
+  if (window.location.pathname.startsWith('/guest')) {
+    const branchId = new URLSearchParams(window.location.search).get('branchId') ?? 'branch_central';
+
+    return <WorkspaceLoadBoundary><GuestFrontDoor key={branchId} api={api} branchId={branchId} /></WorkspaceLoadBoundary>;
+  }
 
   if (saved?.signingOut) return <SessionScreen title="Đăng xuất"
     detail={logoutPending ? 'Đang thu hồi phiên…' : 'Không gian làm việc đã khóa. Kết nối mạng để hoàn tất thu hồi phiên.'}>

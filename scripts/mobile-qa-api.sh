@@ -19,4 +19,7 @@ for attempt in {1..30}; do
   sleep 1
 done
 curl --max-time 3 --fail --silent http://localhost:15080/ready > /dev/null
-node scripts/mobile-qa-fixture.mjs "$directory"
+if ! node scripts/mobile-qa-fixture.mjs "$directory"; then
+  jq -Rrc -f scripts/mobile-qa-request-log.jq "$directory/backend.log"
+  exit 1
+fi
