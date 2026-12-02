@@ -13,7 +13,36 @@ cleanup() {
 }
 trap cleanup EXIT
 adb install -r frontend/android/app/build/outputs/apk/debug/app-debug.apk
-"$directory/maestro/bin/maestro" test --format junit --output "$directory/mobile-qa/junit.xml" \
+if "$directory/maestro/bin/maestro" test --format junit --output "$directory/mobile-qa/junit.xml" \
+  --debug-output "$directory/mobile-qa/maestro" \
   -e PILOT_TABLE_TOKEN="$(cat "$directory/mobile-qa/table-token")" \
-  -e MOBILE_QA_CASHIER_ID="$(cat "$directory/mobile-qa/cashier-id")" mobile/maestro
-"$directory/maestro/bin/maestro" test --format junit --output "$directory/mobile-qa/junit-offline.xml" mobile/maestro-android
+  -e MOBILE_QA_CASHIER_ID="$(cat "$directory/mobile-qa/cashier-id")" mobile/maestro mobile/maestro-android; then
+  exit 0
+fi
+
+adb devices -l
+node --input-type=module - "$directory/mobile-qa" <<'JS'
+import { glob, readFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+
+const directory = process.argv[2];
+const routes = (await readFile(join(directory, 'backend.log'), 'utf8')).matchAll(/"method":"([A-Z]+)","route":"([^"]+)","statusCode":(\d+)/g);
+for (const [, method, route, status] of routes) console.log(method, route, status);
+
+for await (const file of glob('maestro/**/screen-hierarchy/*.json', { cwd: directory })) {
+  const hierarchy = JSON.parse(await readFile(join(directory, file), 'utf8'));
+  const labels = new Set();
+
+  function collect(node) {
+    const attributes = node.attributes ?? {};
+    const label = attributes.text || attributes.accessibilityText;
+
+    if (label && !label.includes('://') && !label.includes('token=')) labels.add(label);
+    for (const child of node.children ?? []) collect(child);
+  }
+
+  collect(hierarchy);
+  console.log(basename(file), [...labels].slice(0, 30));
+}
+JS
+exit 1
