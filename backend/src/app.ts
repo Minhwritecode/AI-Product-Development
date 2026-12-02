@@ -1,5 +1,5 @@
 import { registerDeviceRoutes } from './notifications/device-routes.js';
-import type pg from 'pg';
+import pg from 'pg';
 import { registerInsightsRoutes } from './insights/routes.js';
 import cors from '@fastify/cors';
 import fastifyJwt from '@fastify/jwt';
@@ -80,7 +80,9 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
         error: { code: 'PAYLOAD_TOO_LARGE', message: 'Dữ liệu gửi lên vượt giới hạn.', fields: {} } });
     }
 
-    request.log.error({ errorType: error instanceof Error ? error.name : 'UnknownError', route: request.routeOptions.url ?? 'unmatched' }, 'request failed');
+    const errorCode = error instanceof pg.DatabaseError && /^[A-Z0-9]{5}$/.test(error.code ?? '') ? error.code : undefined;
+
+    request.log.error({ errorType: error instanceof Error ? error.name : 'UnknownError', errorCode, route: request.routeOptions.url ?? 'unmatched' }, 'request failed');
 
     return reply.code(500).send({ data: null, meta: { requestId: request.id }, error: { code: 'INTERNAL_ERROR', message: 'Unexpected server error', fields: {} } });
   });

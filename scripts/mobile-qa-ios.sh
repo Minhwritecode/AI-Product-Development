@@ -28,5 +28,6 @@ if "$directory/maestro/bin/maestro" --device "$device" test --format junit --out
   exit 0
 fi
 
-grep -oE '"method":"[A-Z]+","route":"[^"]+","statusCode":[0-9]+' "$directory/mobile-qa/backend.log" || true
+# Keep request timings and error codes without writing headers, bodies or SQL to CI logs.
+jq -Rrc -f scripts/mobile-qa-request-log.jq "$directory/mobile-qa/backend.log" || true
 exit 1

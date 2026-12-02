@@ -97,7 +97,9 @@ AOSP Android 14. Maestro chạy hàng chờ song ngữ,
 QR đúng bàn và mã lỗi, đăng nhập Thu ngân, giới hạn deep link, đăng xuất và
 thu hồi tài khoản đang đăng nhập. Android có thêm bước bật chế độ máy bay,
 xem dữ liệu cũ rồi thử lại. Artifact của từng job chứa báo cáo JUnit và ảnh
-màn hình khi có bước kiểm thử thất bại.
+màn hình khi có bước kiểm thử thất bại. Bước khởi tạo kiểm tra API QR trả đúng
+bàn trước khi chạy Maestro. Khi bước này hoặc job iOS thất bại, log CI ghi mã
+yêu cầu, thời gian phản hồi và mã lỗi PostgreSQL nếu có.
 [Maestro CLI](https://docs.maestro.dev/maestro-cli)
 
 Build kiểm thử dùng API loopback qua `LUMINEX_MOBILE_QA=true`. Android dùng
