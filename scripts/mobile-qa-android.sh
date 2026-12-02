@@ -16,10 +16,19 @@ cleanup() {
 }
 trap cleanup EXIT
 adb install -r frontend/android/app/build/outputs/apk/debug/app-debug.apk
-if "$directory/maestro/bin/maestro" --device "$device" test --format junit --output "$directory/mobile-qa/junit.xml" \
-  --debug-output "$evidence" --test-output-dir "$evidence" \
+maestro=("$directory/maestro/bin/maestro" --device "$device" test --format junit
+  --debug-output "$evidence" --test-output-dir "$evidence")
+staff_result=0
+guest_result=0
+
+# Start the staff journey on the freshly installed APK with its own driver session.
+"${maestro[@]}" --output "$directory/mobile-qa/junit-staff.xml" \
+  -e MOBILE_QA_CASHIER_ID="$(cat "$directory/mobile-qa/cashier-id")" mobile/maestro/staff-session.yaml || staff_result=$?
+"${maestro[@]}" --output "$directory/mobile-qa/junit-guest.xml" \
   -e PILOT_TABLE_TOKEN="$(cat "$directory/mobile-qa/table-token")" \
-  -e MOBILE_QA_CASHIER_ID="$(cat "$directory/mobile-qa/cashier-id")" mobile/maestro mobile/maestro-android; then
+  mobile/maestro/guest-table.yaml mobile/maestro/guest-queue.yaml mobile/maestro-android || guest_result=$?
+
+if [[ $staff_result == 0 && $guest_result == 0 ]]; then
   exit 0
 fi
 
