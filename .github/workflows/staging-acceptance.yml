@@ -1,0 +1,66 @@
+name: Staging acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Published beta or RC tag
+        required: true
+        type: string
+      verify_staging:
+        description: Check HTTPS endpoints of the configured staging environment
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  rehearse:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Resolve immutable release images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(beta|rc)\.[0-9]+$ ]]
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json body,isDraft,isPrerelease > "$RUNNER_TEMP/pilot-release.json"
+          node scripts/staging-release-images.mjs "$RUNNER_TEMP/pilot-release.json" >> "$GITHUB_ENV"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Exercise the published images on disposable PostgreSQL
+        env:
+          LUMINEX_BROWSER_SMOKE: 'true'
+        run: |
+          docker pull "$BACKEND_IMAGE"
+          docker pull "$FRONTEND_IMAGE"
+          bash scripts/smoke-compose.sh
+          printf '### Rehearsal evidence\n- Backend: `%s`\n- Frontend: `%s`\n' \
+            "$BACKEND_IMAGE" "$FRONTEND_IMAGE" >> "$GITHUB_STEP_SUMMARY"
+
+  staging:
+    if: github.ref == 'refs/heads/main' && inputs.verify_staging
+    needs: rehearse
+    environment: staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify HTTPS, application and PostgreSQL readiness
+        env:
+          STAGING_ORIGIN: ${{ vars.STAGING_ORIGIN }}
+        run: node scripts/staging-readiness.mjs

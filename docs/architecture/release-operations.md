@@ -30,6 +30,23 @@
    khi backend nằm sau đúng một proxy ghi đè `X-Forwarded-For` và client không
    truy cập trực tiếp backend. Docker Compose chỉ publish backend trên loopback.
 
+### Diễn tập prerelease và xác minh staging
+
+1. Sau khi merge, phát hành tag beta hoặc RC qua workflow CI. Lấy hai digest từ
+   GitHub Release và giữ cặp digest của bản staging hiện tại để rollback.
+2. Chạy workflow **Staging acceptance** từ `main` với tag mới. Job diễn tập kéo
+   đúng hai digest, khởi động Compose và PostgreSQL tạm, chạy Chrome, hàng chờ QR,
+   phục vụ, thu tiền, nhập và chuyển kho, báo cáo, restore và gián đoạn PostgreSQL.
+   Kết quả ghi digest vào Actions Summary.
+3. Đặt hai digest đã qua diễn tập trên môi trường staging và triển khai theo
+   hạ tầng của nhà hàng. Bật `verify_staging` trong workflow khi đã cấu hình biến
+   `STAGING_ORIGIN` của GitHub Environment `staging` thành origin HTTPS.
+   Job này đọc `/health`, `/ready` và `/guest` qua ingress. Tài khoản và dữ liệu
+   smoke chỉ có trong Compose tạm.
+4. Ghi nhận digest đang phục vụ, dữ liệu đối soát, diễn tập rollback staging và
+   người tiếp nhận cảnh báo. Dùng [hồ sơ chi nhánh](pilot-branch-profiles.md)
+   đã được duyệt cho nghiệm thu nghiệp vụ.
+
 ## Backup và phục hồi
 
 - Trước migration, tạo snapshot của môi trường đích và thử restore ở database mới.

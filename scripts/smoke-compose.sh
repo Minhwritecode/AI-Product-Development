@@ -53,6 +53,7 @@ async function json(url, init, expectedStatus = 200) {
 assert.equal((await fetch(`${web}/health`)).status, 200);
 assert.match(await (await fetch(`${web}/guest`)).text(), /id="root"/);
 assert.equal((await json(`${api}/ready`)).data.dependencies.postgres, 'ok');
+assert.equal((await json(`${web}/ready`)).data.dependencies.postgres, 'ok');
 
 const credentials = { email: 'admin@luminex.local', password: 'luminex-demo' };
 const login = (password, email = credentials.email) => ({
