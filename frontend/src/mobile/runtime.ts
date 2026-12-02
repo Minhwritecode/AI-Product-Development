@@ -2,8 +2,6 @@ import { Capacitor } from '@capacitor/core';
 
 const nativeLaunchKey = 'luminex.mobile-launch-handled';
 
-export const mobileLinkEvent = 'luminex:mobile-link';
-
 export function resolveMobileLink(raw: string, trustedWebOrigin?: string): string | null {
   try {
     const url = new URL(raw);
@@ -49,28 +47,24 @@ export async function listenForMobileLinks() {
   const navigate = (raw: string) => {
     const destination = resolveMobileLink(raw, import.meta.env.VITE_PUBLIC_WEB_ORIGIN);
 
-    if (!destination || destination === location.pathname + location.search) return;
-
-    history.replaceState(history.state, '', destination);
-    window.dispatchEvent(new Event(mobileLinkEvent));
+    if (destination && destination !== location.pathname + location.search) location.replace(destination);
   };
 
   await App.addListener('appUrlOpen', ({ url }) => {
     receivedLink = true;
     navigate(url);
   });
+
+  if (restoreLaunch) {
+    const launch = await App.getLaunchUrl();
+
+    if (!receivedLink && launch?.url) navigate(launch.url);
+  }
+
   const { PushNotifications } = await import('@capacitor/push-notifications');
   await PushNotifications.addListener('pushNotificationActionPerformed', ({ notification }) => {
     const raw = notification.data?.link;
 
-    if (Object.prototype.toString.call(raw) === '[object String]') {
-      receivedLink = true;
-      navigate(String(raw));
-    }
+    if (Object.prototype.toString.call(raw) === '[object String]') navigate(String(raw));
   });
-
-  if (!restoreLaunch) return;
-  const launch = await App.getLaunchUrl();
-
-  if (!receivedLink && launch?.url) navigate(launch.url);
 }

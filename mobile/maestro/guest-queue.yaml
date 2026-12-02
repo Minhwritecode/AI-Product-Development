@@ -3,6 +3,11 @@ name: Guest front door and waitlist
 ---
 - launchApp:
     clearState: true
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - stopApp
 - openLink: luminex://open/guest?branchId=branch_central
 - runFlow:
     when:

@@ -3,6 +3,7 @@ name: Guest sees stale status offline and can retry
 ---
 - launchApp:
     clearState: true
+- stopApp
 - openLink: luminex://open/guest?branchId=branch_central
 - extendedWaitUntil:
     visible: Đang nhận khách

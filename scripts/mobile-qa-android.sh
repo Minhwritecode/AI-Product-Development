@@ -21,6 +21,7 @@ if "$directory/maestro/bin/maestro" test --format junit --output "$directory/mob
 fi
 
 adb devices -l
+adb logcat -d -s Capacitor chromium | grep -oE 'net::ERR_[A-Z_]+|Uncaught [A-Za-z]+Error|UNIMPLEMENTED' | sort -u || true
 node --input-type=module - "$directory/mobile-qa" <<'JS'
 import { glob, readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';

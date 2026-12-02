@@ -3,6 +3,11 @@ name: Assigned table and invalid QR fallback
 ---
 - launchApp:
     clearState: true
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - stopApp
 - openLink: luminex://open/guest/table?token=${PILOT_TABLE_TOKEN}
 - runFlow:
     when:
