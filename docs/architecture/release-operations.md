@@ -68,13 +68,41 @@
   Thiết bị hết hạn, người mất quyền và phiên đã đăng xuất bị loại khỏi danh sách.
   Chưa nghiệm thu APNs/FCM trên thiết bị thật.
 
+### Nghiệm thu thiết bị
+
+Build debug từ commit dự kiến đưa lên staging. Dùng URL API HTTPS và origin QR
+của staging khi đồng bộ Capacitor.
+
+```bash
+npm run mobile:sync --workspace frontend
+(cd frontend/android && ./gradlew :app:assembleDebug)
+xcodebuild -project frontend/ios/App/App.xcodeproj -scheme App \
+  -configuration Debug -destination 'generic/platform=iOS Simulator' \
+  CODE_SIGNING_ALLOWED=NO build
+```
+
+Ghi commit, mã bản dựng, thiết bị, hệ điều hành và kết quả từng luồng trong biên
+bản nghiệm thu. Chạy trên ít nhất một Android và một iPhone thực tế trước pilot.
+
+| Luồng | Thao tác | Kết quả cần xác nhận |
+| --- | --- | --- |
+| QR trước cửa | Quét từ camera, chọn VI/EN, vào và rời hàng chờ | Đúng chi nhánh, có mã chờ và có cách liên hệ nhân viên |
+| QR tại bàn | Quét link hiện tại, xem phục vụ, đổi QR từ console rồi quét cả hai link | Link mới đúng bàn. Link cũ hiện thông báo chung và hướng dẫn hỏi nhân viên |
+| Deep link nhân viên | Mở khi đã đăng xuất, đăng nhập bằng Server và thử màn chỉ dành cho Manager | Đăng nhập về đúng màn được cấp quyền. Màn ngoài quyền báo rõ giới hạn |
+| Mất mạng và khôi phục | Ngắt mạng khi đang mở bảng phục vụ. Thử lại sau khi có mạng | Màn báo dữ liệu cũ. Retry một thao tác nghiệp vụ giữ một kết quả |
+| Đăng xuất và thu hồi | Đăng xuất khi offline rồi khôi phục mạng. Dùng quản trị thu hồi quyền của tài khoản khác | Ứng dụng khóa màn làm việc. Phiên đã thu hồi không truy cập được dữ liệu của chi nhánh |
+| Push Server/Manager | Đăng ký thiết bị thử, kích hoạt một ticket và thử lại sau đăng xuất | Push đến đúng thiết bị khi tích hợp được bật. Inbox trong app vẫn hiển thị. Thiết bị đã đăng xuất ngừng nhận |
+
+Build debug xác nhận dự án native đóng gói được. Bản ký nội bộ, camera, App
+Links hoặc Universal Links và push cần bằng chứng thiết bị tương ứng.
+
 ## Nghiệm thu trước khi mở pilot
 
 - [ ] Guest mobile 320px: queue join/leave, table QR, trạng thái cũ, retry và hỏi nhân viên.
 - [ ] Staff tablet/desktop: seat → send → station → serving → cash → receipt → close.
 - [ ] BOH: nhập kho, chuyển, kiểm kê, hao hụt, exception và chứng từ.
 - [ ] Manager: lọc báo cáo, mở bill gốc, export, recipe thiếu mapping và POS review.
-- [ ] Thiết bị iOS/Android: mở QR, task deep link, logout, mất mạng, retry và push thật.
+- [ ] [Thiết bị iOS và Android](#nghiệm-thu-thiết-bị) đã qua QR, deep link, đăng xuất, mất mạng, retry và push theo phạm vi triển khai.
 - [ ] Staging: smoke sau migration, phục hồi backup, thử timeout và lỗi DB, ghi nhận kết quả.
 - [ ] Xác nhận tài khoản test gateway/thiết bị và chính sách thu ngân cho từng branch.
 

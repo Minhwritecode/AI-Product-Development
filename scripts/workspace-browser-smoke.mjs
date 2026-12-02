@@ -14,23 +14,31 @@ const chrome = process.env.CHROME_BIN || (process.platform === 'darwin'
 const profile = await mkdtemp(join(tmpdir(), 'luminex-browser-'));
 
 const child = spawn(chrome, ['--headless=new', '--no-first-run', '--disable-background-networking',
-  '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { stdio: 'ignore' });
+  '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
 
 let launchError;
 
+let chromeStderr = '';
+
 child.on('error', (error) => { launchError = error; });
+
+child.stderr.on('data', (chunk) => { chromeStderr = (chromeStderr + chunk.toString()).slice(-2000); });
 
 let socket;
 
-async function until(label, callback) {
-  for (let i = 0; i < 100; i++) {
+async function until(label, callback, attempts = 100) {
+  for (let i = 0; i < attempts; i++) {
     if (launchError) throw launchError;
+
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`Chrome stopped (${child.exitCode ?? child.signalCode})\n${chromeStderr}`);
+    }
 
     if (await callback()) return;
     await setTimeout(100);
   }
 
-  throw new Error('Browser smoke: ' + label);
+  throw new Error(`Browser smoke: ${label}${chromeStderr ? '\n' + chromeStderr : ''}`);
 }
 
 try {
@@ -40,7 +48,7 @@ try {
     port = info.split('\n')[0];
 
     return port;
-  });
+  }, 300);
   const pages = await fetch('http://127.0.0.1:' + port + '/json/list').then((result) => result.json());
   socket = new WebSocket(pages.find((page) => page.type === 'page').webSocketDebuggerUrl);
   await once(socket, 'open');
@@ -48,6 +56,9 @@ try {
   const pending = new Map();
   const requests = new Set();
   let sequence = 0;
+  socket.addEventListener('close', () => {
+    for (const settle of pending.values()) settle({ error: { message: 'Chrome debug connection closed' } });
+  });
   socket.addEventListener('message', (event) => {
     const message = JSON.parse(event.data);
 
@@ -116,6 +127,43 @@ try {
   await viewport(1366);
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
 
+  await button('Xem thành viên');
+  await button('Tạo tài khoản');
+  await evaluate(`(() => {
+    const form = document.querySelector('[aria-labelledby="membership-heading"] form');
+    form.elements.displayName.value = 'Nhân viên Chrome';
+    form.elements.email.value = 'chrome-staff@luminex.local';
+    form.elements.password.value = 'chrome-fixture-password';
+    form.querySelector('[name="roles"][value="SERVER"]').click();
+    return true;
+  })()`);
+  await button('Lưu thay đổi');
+  await text('Đã tạo tài khoản.');
+  await until('staff row and access controls', () => evaluate(`(() => {
+    const row = [...document.querySelectorAll('[aria-labelledby="membership-heading"] article')]
+      .find((item) => item.textContent.includes('chrome-staff@luminex.local'));
+    const action = [...(row?.querySelectorAll('button') ?? [])]
+      .find((item) => item.textContent.trim() === 'Vô hiệu hóa');
+    if (!action || action.disabled) return false;
+    action.click();
+    return true;
+  })()`));
+  await evaluate(`document.querySelector('[aria-labelledby="membership-heading"] input[name="reason"]').value = 'Kết thúc ca kiểm thử'; true`);
+  await button('Xác nhận vô hiệu hóa');
+  await text('Đã vô hiệu hóa tài khoản.');
+
+  await button('Kho và mua hàng');
+  await button('Kiểm kê và hao hụt');
+  await button('Khóa ngày đã chọn');
+  await evaluate(`document.querySelector('[aria-labelledby="inventory-period-heading"] input[name="reason"]').value = 'Đối soát kỳ thử nghiệm'; true`);
+  await button('Xác nhận khóa kỳ');
+  await text('Đã khóa kỳ kiểm kê.');
+  await button('Mở lại ngày đã chọn');
+  await evaluate(`document.querySelector('[aria-labelledby="inventory-period-heading"] input[name="reason"]').value = 'Mở lại kỳ thử nghiệm'; true`);
+  await button('Xác nhận mở lại');
+  await text('Đã mở lại kỳ kiểm kê.');
+  assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
+
   await cdp('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
   await button('Đăng xuất');
   await text('Không gian làm việc đã khóa');
@@ -126,11 +174,14 @@ try {
   await cdp('Page.navigate', { url: origin + '/guest?branchId=branch_central' });
   await until('guest landing', () => evaluate('Boolean(document.querySelector(".guest-page"))'));
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
-  console.log('Chrome smoke passed: keyboard, workspace bootstrap, lazy setup, offline logout and mobile QR.');
+  await cdp('Page.navigate', { url: origin + '/guest/table?token=invalid-browser-smoke-qr-token-placeholder' });
+  await text('Vui lòng quét lại mã tại bàn hoặc liên hệ nhân viên');
+  assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
+  console.log('Chrome smoke passed: keyboard, workspace bootstrap, account lifecycle, inventory period, offline logout and mobile QR.');
 } finally {
   socket?.close();
 
-  if (child.exitCode === null && child.pid) {
+  if (child.exitCode === null && child.signalCode === null && child.pid) {
     const exited = once(child, 'exit');
     child.kill();
     await exited;

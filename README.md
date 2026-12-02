@@ -237,9 +237,9 @@ Dùng bản prerelease trên staging. Trước khi chuyển traffic, sao lưu Po
 | P0 | Bàn giao cấu hình quyền chi nhánh và kho | Kiểm chứng quyền trên tài khoản pilot và gán chủ sở hữu cho kho cũ chưa rõ nhà hàng. Vai trò theo chi nhánh và kiểm thử phân tách quyền mua, thu ngân, trạm, nhận hàng đã có. |
 | P0 | Đối soát dữ liệu tồn lịch sử | Nhập, chuyển, kiểm kê và hao hụt mới đã quy đổi đơn vị tồn. Dòng tồn cũ lẫn đơn vị được đánh dấu và khóa ghi cho đến khi đối soát bằng chứng từ và kiểm kê thực tế. |
 | P0 | Nghiệm thu thu tiền mặt và phục hồi staging | Đóng được ca theo timezone và vai trò đúng. Kiểm chứng snapshot, một luồng rollback đã diễn tập và cảnh báo có người tiếp nhận. |
-| P1 | Giảm dữ liệu nạp đầu phiên và thêm test UI | Phiên nạp quyền và danh sách chi nhánh qua một request. Màn hình tải riêng theo luồng. Chrome smoke kiểm tra bàn phím, mất mạng khi đăng xuất, QR 320px và workspace tablet/desktop. |
+| P1 | Giảm dữ liệu nạp đầu phiên và thêm test UI | Phiên nạp quyền và danh sách chi nhánh qua một request. Màn hình tải riêng theo luồng. Chrome kiểm tra bàn phím, workspace tablet/desktop, quản lý tài khoản, khóa kỳ, đăng xuất khi mất mạng và QR 320px. |
 | P1 | Hoàn thiện FOH và quản trị tài khoản | Đổi lịch, đổi hoặc thu hồi QR và gộp bàn đã xử lý xong món và thanh toán. Cấu hình chi nhánh hỗ trợ tạo tài khoản, gán vai trò, thu hồi quyền và vô hiệu hóa tài khoản có audit. |
-| P1 | Bàn giao kho và mobile | Điều chỉnh và đảo bút toán có duyệt độc lập. Kiểm kê và hao hụt có duyệt, từ chối, khóa theo ngày chi nhánh và mở lại theo quyền. Còn nghiệm thu trên thiết bị. |
+| P1 | Bàn giao kho và mobile | Điều chỉnh và đảo bút toán có duyệt độc lập. Kiểm kê và hao hụt có duyệt, từ chối, khóa theo ngày chi nhánh và mở lại theo quyền. Có [kịch bản nghiệm thu trên thiết bị](docs/architecture/release-operations.md#nghiệm-thu-thiết-bị). |
 
 ## Tài liệu
 
