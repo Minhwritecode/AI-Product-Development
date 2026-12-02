@@ -171,13 +171,61 @@ try {
   await button('Thử đăng xuất lại');
   await text('Bạn đã đăng xuất.');
   await viewport(320);
+  await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `
+    if (location.pathname === '/guest') {
+      const schedule = window.setInterval;
+      window.setInterval = (callback, delay, ...args) => {
+        if (delay !== 15000) return schedule(callback, delay, ...args);
+        window.pollGuestQueue = callback;
+        return 0;
+      };
+    }
+  ` });
+  await cdp('Network.setBlockedURLs', { urls: ['*/api/v1/guest/front-door/status*'] });
   await cdp('Page.navigate', { url: origin + '/guest?branchId=branch_central' });
-  await until('guest landing', () => evaluate('Boolean(document.querySelector(".guest-page"))'));
+  await text('Chưa tải được tình trạng bàn.');
+  assert(await evaluate('!document.querySelector(".guest-availability, .guest-form")'));
+  await text('Hỏi nhân viên tại cửa.');
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
+  await cdp('Network.setBlockedURLs', { urls: [] });
+  await button('Cập nhật lại');
+  await text('Đang nhận khách');
+  assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
+  await evaluate(`(() => {
+    const fetchOriginal = window.fetch;
+    window.guestJoinKeys = [];
+    window.guestQueueReads = 0;
+    window.fetch = async (url, options) => {
+      const path = new URL(url, location.href).pathname;
+      const response = await fetchOriginal(url, options);
+      if (path === '/api/v1/guest/queues' && options.method === 'POST') {
+        window.guestJoinKeys.push(options.headers.get('Idempotency-Key'));
+        if (response.ok && window.guestJoinKeys.length === 1) throw new TypeError('Fixture discarded a committed response');
+      }
+      if (path.startsWith('/api/v1/guest/queues/') && !options.method) window.guestQueueReads += 1;
+      return response;
+    };
+    return true;
+  })()`);
+  await button('Vào hàng chờ→');
+  await text('Chưa xác nhận được lượt chờ.');
+  await button('Vào hàng chờ→');
+  await text('MÃ HÀNG CHỜ');
+  assert(await evaluate('guestJoinKeys.length === 2 && Boolean(guestJoinKeys[0]) && guestJoinKeys[0] === guestJoinKeys[1]'));
+  const readsBeforePoll = await evaluate('guestQueueReads');
+  await evaluate('pollGuestQueue(); true');
+  await until('poll reads the active queue entry', () => evaluate('guestQueueReads > ' + readsBeforePoll));
+  await button('Rời hàng chờ');
+  await text('Bạn đã rời hàng chờ.');
+  const readsAfterLeave = await evaluate('guestQueueReads');
+  await evaluate('pollGuestQueue(); true');
+  assert(await evaluate('sessionStorage.getItem("luminex.guest.queue.branch_central") === null && guestQueueReads === ' + readsAfterLeave));
+  await cdp('Page.reload');
+  await text('Đang nhận khách');
   await cdp('Page.navigate', { url: origin + '/guest/table?token=invalid-browser-smoke-qr-token-placeholder' });
   await text('Vui lòng quét lại mã tại bàn hoặc liên hệ nhân viên');
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
-  console.log('Chrome smoke passed: keyboard, workspace bootstrap, account lifecycle, inventory period, offline logout and mobile QR.');
+  console.log('Chrome smoke passed: keyboard, workspace bootstrap, account lifecycle, inventory period, offline logout, guest recovery and idempotent queue retry.');
 } finally {
   socket?.close();
 
