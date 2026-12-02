@@ -12,6 +12,9 @@ name: Cashier login, limited deep link and logout
       - tapOn: Open
 - runFlow: ../support/cashier-login.yaml
 - assertNotVisible: Báo cáo kho
+- scrollUntilVisible:
+    element: ^Đăng xuất$
+    direction: UP
 - tapOn: Đăng xuất
 - extendedWaitUntil:
     visible: Bạn đã đăng xuất.
