@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 
 const api = 'http://127.0.0.1:' + process.env.FRONTEND_PORT + '/api/v1';
 
 const branchPath = '/branches/branch_central';
 
 async function call(path, options = {}) {
-  const { token, body, method = body ? 'POST' : 'GET', status = 200, key = randomUUID() } = options;
-  const headers = new Headers();
+  const { token, body, method = body ? 'POST' : 'GET', status = 200, key = randomUUID(), guestHeaders } = options;
+  const headers = new Headers(guestHeaders);
 
   if (token) headers.set('Authorization', 'Bearer ' + token);
 
@@ -51,15 +52,34 @@ await call('/shifts/' + shift.id + '/open', { token: cashier, body: {}, status: 
 
 await call('/shifts/' + shift.id + '/open', { token: owner, body: {} });
 
-const policy = { taxBps: 800, serviceBps: 500, cashierDiscountLimit: 5000 };
+const profiles = JSON.parse(await readFile(new URL('./fixtures/pilot-branch-profiles.json', import.meta.url), 'utf8'));
+
+const policy = profiles.tableService;
 
 await call(branchPath + '/billing-policy', { token: cashier, body: { policy }, status: 403 });
 
-await call(branchPath + '/billing-policy', { token: owner, body: { policy } });
+for (const sample of [profiles.compact, profiles.multiLocation, policy]) {
+  const saved = await call(branchPath + '/billing-policy', { token: owner, body: { policy: sample } });
+  assert.deepEqual(saved, sample);
+}
+
+const queue = await call('/guest/queues', { status: 201, body: {
+  branchId: 'branch_central', partySize: 2, timeBudgetMinutes: 30, language: 'vi'
+} });
+
+const queuePath = '/foh/queues/' + queue.id;
+
+assert.equal((await call(queuePath + '/call', { token: owner, method: 'POST' })).status, 'CALLED');
+
+assert.equal((await call('/guest/queues/' + queue.id, { guestHeaders: { 'X-Queue-Access-Token': queue.accessToken } })).status, 'CALLED');
 
 const session = await call('/service-sessions', { token: owner, status: 201, body: {
-  branchId: 'branch_central', tableId: 'table_01', partySize: 2, sourceType: 'WALK_IN'
+  branchId: 'branch_central', tableId: 'table_01', partySize: 2, sourceType: 'QUEUE', sourceId: queue.id
 } });
+
+assert.equal((await call(queuePath + '/seat', { token: owner, method: 'POST' })).status, 'SEATED');
+
+const tableQr = await call('/tables/table_01/qr-token', { token: owner, method: 'POST' });
 
 const order = await call('/service-sessions/' + session.id + '/orders', { token: owner, status: 201, body: {
   branchId: 'branch_central', coursePolicy: 'AS_READY', lines: [{ menuItemId: 'smoke_cash_item', quantity: 1 }]
@@ -74,6 +94,10 @@ assert.equal(tickets.length, 1);
 for (const action of ['start','ready','serve']) {
   await call('/tickets/' + tickets[0].id + '/' + action, { token: owner, body: {} });
 }
+
+const qrStatus = await call('/guest/table-status', { guestHeaders: { 'X-Table-Token': tableQr.token } });
+
+assert.deepEqual(qrStatus.rounds.map(({ status }) => status), ['SERVED']);
 
 const bill = await call('/service-sessions/' + session.id + '/bills', { token: cashier, body: {} });
 
@@ -136,4 +160,48 @@ assert((await call(reportPath, { token: cashier })).close);
 
 await call(closePath, { token: cashier, body: close, status: 409 });
 
-console.log('Cash pilot passed: local business day, staff roles, discount, cash retry, receipt and shift reconciliation.');
+const managerReportPath = branchPath + '/operational-report?day=' + businessDate + '&shiftId=' + shift.id;
+
+await call(managerReportPath, { token: cashier, status: 403 });
+
+const managerReport = await call(managerReportPath, { token: owner });
+
+assert.equal(Number(managerReport.bills.find(({ id }) => id === bill.id)?.total), 104328);
+
+const ingredientId = 'ingredient_chicken';
+
+const purchase = await call('/purchase-orders', { token: owner, status: 201, body: {
+  branchId: 'branch_central', supplierId: 'supplier_fresh', lines: [{ ingredientId, orderedQuantity: 2, unit: 'kg' }]
+} });
+
+await call('/purchase-orders/' + purchase.id + '/send', { token: owner, method: 'POST' });
+
+const receiptKey = randomUUID();
+
+const receiptBody = { purchaseOrderId: purchase.id, branchId: 'branch_central',
+  lines: [{ ingredientId, acceptedQuantity: 1000, damagedQuantity: 0, rejectedQuantity: 0, unit: 'g' }] };
+
+const receipt = await call('/goods-receipts/confirm', { token: owner, status: 201, key: receiptKey, body: receiptBody });
+
+assert.equal((await call('/goods-receipts/confirm', { token: owner, status: 201, key: receiptKey, body: receiptBody })).id, receipt.id);
+
+const warehouse = 'location_warehouse';
+
+const branchStock = 'location_branch_central';
+
+const transfer = await call('/stock-requests', { token: owner, status: 201, body: {
+  fromLocationId: warehouse, toLocationId: branchStock, reason: 'Chuyển hàng cho ca nghiệm thu',
+  lines: [{ ingredientId, requestedQuantity: 500, unit: 'g' }]
+} });
+
+for (const action of ['approve', 'ship', 'accept']) {
+  await call('/stock-requests/' + transfer.id + '/' + action, { token: owner, body: {} });
+}
+
+const workspace = await call('/boh/workspace?branchId=branch_central', { token: owner });
+
+assert.equal(workspace.stockBalances.find((row) => row.ingredientId === ingredientId && row.locationId === warehouse)?.quantity, 42500);
+
+assert.equal(workspace.stockBalances.find((row) => row.ingredientId === ingredientId && row.locationId === branchStock)?.quantity, 8500);
+
+console.log('Pilot passed: branch policy fixtures, guest queue, QR served status, cash and shift reconciliation, receipt replay, stock transfer and manager report.');
