@@ -2,6 +2,8 @@ import { Capacitor } from '@capacitor/core';
 
 const nativeLaunchKey = 'luminex.mobile-launch-handled';
 
+export const mobileLinkEvent = 'luminex:mobile-link';
+
 export function resolveMobileLink(raw: string, trustedWebOrigin?: string): string | null {
   try {
     const url = new URL(raw);
@@ -47,7 +49,10 @@ export async function listenForMobileLinks() {
   const navigate = (raw: string) => {
     const destination = resolveMobileLink(raw, import.meta.env.VITE_PUBLIC_WEB_ORIGIN);
 
-    if (destination && destination !== location.pathname + location.search) location.replace(destination);
+    if (!destination || destination === location.pathname + location.search) return;
+
+    history.replaceState(history.state, '', destination);
+    window.dispatchEvent(new Event(mobileLinkEvent));
   };
 
   await App.addListener('appUrlOpen', ({ url }) => {

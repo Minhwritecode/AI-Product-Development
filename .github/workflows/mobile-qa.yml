@@ -125,6 +125,8 @@ jobs:
           PGPASSWORD=mobile-qa-only "$pg/createdb" -h 127.0.0.1 -p 15439 -U postgres luminex_mobile_qa
       - run: bash scripts/mobile-qa-api.sh "$RUNNER_TEMP/mobile-qa"
       - name: Build and test on an iPhone simulator
+        env:
+          MAESTRO_DRIVER_STARTUP_TIMEOUT: '180000'
         run: bash scripts/mobile-qa-ios.sh "$RUNNER_TEMP"
       - uses: actions/upload-artifact@v4
         if: always()

@@ -1,15 +1,28 @@
 import { DeviceStatus } from './mobile/DeviceStatus';
-import { listenForMobileLinks } from './mobile/runtime';
+import { listenForMobileLinks, mobileLinkEvent } from './mobile/runtime';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import './styles.css';
 
-void listenForMobileLinks().catch(() => undefined);
+const root = createRoot(document.getElementById('root')!);
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <DeviceStatus />
-    <App />
-  </StrictMode>
-);
+let routeVersion = 0;
+
+function renderApp() {
+  root.render(
+    <StrictMode>
+      <DeviceStatus />
+      <App key={routeVersion} />
+    </StrictMode>
+  );
+}
+
+window.addEventListener(mobileLinkEvent, () => {
+  routeVersion += 1;
+  renderApp();
+});
+
+renderApp();
+
+void listenForMobileLinks().catch(() => undefined);

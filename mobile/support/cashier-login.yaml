@@ -11,8 +11,10 @@ appId: vn.luminex.operations
     when:
       platform: iOS
     commands:
-      # Tapping the HTML label focuses its input in WKWebView.
-      - tapOn: ^Email công việc$
+      # WKWebView exposes the static label followed by the matching input.
+      - tapOn:
+          text: ^Email công việc$
+          index: 1
 - inputText: native-cashier@luminex.local
 - runFlow:
     when:
@@ -24,7 +26,9 @@ appId: vn.luminex.operations
     when:
       platform: iOS
     commands:
-      - tapOn: ^Mật khẩu$
+      - tapOn:
+          text: ^Mật khẩu$
+          index: 1
 - inputText: native-qa-cashier
 - hideKeyboard
 - tapOn: ^Đăng nhập$

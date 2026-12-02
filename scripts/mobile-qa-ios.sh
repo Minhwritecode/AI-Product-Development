@@ -5,7 +5,7 @@ directory="${1:?Pass the directory containing Maestro and the fixture data}"
 device="${MOBILE_QA_IOS_DEVICE:-$(xcrun simctl list devices available -j | jq -er '
   [.devices | to_entries[] | select(.key | contains("iOS")) | .value[]
     | select((.name | startswith("iPhone")) and .state == "Shutdown")]
-  | last | .udid
+  | ([.[] | select(.name == "iPhone 16")] | last) // last | .udid
 ')}"
 
 xcrun simctl boot "$device"
