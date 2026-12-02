@@ -2,13 +2,16 @@ import { Capacitor } from '@capacitor/core';
 
 const nativeLaunchKey = 'luminex.mobile-launch-handled';
 
+const mobileLinkPrefix = /^luminex:\/\/open(?=\/)/;
+
 export function resolveMobileLink(raw: string, trustedWebOrigin?: string): string | null {
   try {
-    const url = new URL(raw);
-    const custom = url.protocol === 'luminex:' && url.hostname === 'open';
-    const verified = Boolean(trustedWebOrigin && url.protocol === 'https:' && url.origin === new URL(trustedWebOrigin).origin);
+    const custom = mobileLinkPrefix.test(raw);
 
-    if (!custom && !verified) return null;
+    // Chromium before version 130 parses custom schemes as opaque paths.
+    const url = new URL(custom ? raw.replace(mobileLinkPrefix, 'https://luminex.invalid') : raw);
+
+    if (!custom && (url.protocol !== 'https:' || !trustedWebOrigin || url.origin !== new URL(trustedWebOrigin).origin)) return null;
 
     if (url.pathname === '/guest/table') {
       const token = url.searchParams.get('token');
