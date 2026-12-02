@@ -1,11 +1,34 @@
 appId: vn.luminex.operations
 ---
 - assertVisible: Đăng nhập nhân viên
-- tapOn:
-    id: .*staff-email
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn:
+          id: .*staff-email
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      # WKWebView exposes the label twice before the input with the same name.
+      - tapOn:
+          text: ^Email công việc$
+          index: 2
 - inputText: native-cashier@luminex.local
-- tapOn:
-    id: .*staff-password
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn:
+          id: .*staff-password
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          text: ^Mật khẩu$
+          index: 2
 - inputText: native-qa-cashier
 - hideKeyboard
 - tapOn: ^Đăng nhập$

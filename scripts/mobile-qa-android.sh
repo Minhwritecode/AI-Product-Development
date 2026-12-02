@@ -6,7 +6,6 @@ if [[ "$(adb get-serialno)" != emulator-* ]]; then
   printf '%s\n' 'Select a dedicated Android emulator for this suite.' >&2
   exit 1
 fi
-(cd frontend/android && ./gradlew :app:assembleDebug --console=plain)
 adb reverse tcp:15080 tcp:15080
 cleanup() {
   adb shell cmd connectivity airplane-mode disable || true

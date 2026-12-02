@@ -66,6 +66,9 @@ jobs:
       - run: npm ci
       - run: npm run build --workspace backend
       - run: npm run mobile:sync --workspace frontend -- android
+      - name: Build the debug APK
+        working-directory: frontend/android
+        run: ./gradlew :app:assembleDebug --console=plain
       - run: bash scripts/install-maestro.sh "$RUNNER_TEMP"
       - run: bash scripts/mobile-qa-api.sh "$RUNNER_TEMP/mobile-qa"
       - name: Enable emulator acceleration
@@ -79,6 +82,7 @@ jobs:
           api-level: 36
           arch: x86_64
           target: google_apis
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 2048 -no-snapshot -noaudio -no-boot-anim
           script: bash scripts/mobile-qa-android.sh "$RUNNER_TEMP"
       - uses: actions/upload-artifact@v4
         if: always()
