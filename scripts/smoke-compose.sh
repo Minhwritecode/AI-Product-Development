@@ -21,10 +21,26 @@ cleanup() {
   local result=$?
   if [[ $result != 0 ]]; then "${compose[@]}" logs --no-color || true; fi
   "${compose[@]}" down --volumes --remove-orphans
-  rm -f "$evidence/cash.dump" "$evidence/original.txt" "$evidence/restored.txt"
+  rm -f "$evidence/cash.dump" "$evidence/rollback.dump" "$evidence/original.txt" "$evidence/restored.txt"
   rmdir "$evidence"
 }
 trap cleanup EXIT
+
+probe_previous_release() {
+  curl --max-time 8 -fsS "http://127.0.0.1:$BACKEND_PORT/ready" > /dev/null
+  curl --max-time 8 -fsS "http://127.0.0.1:$FRONTEND_PORT/api/v1/auth/login" \
+    -H 'Content-Type: application/json' \
+    --data '{"email":"admin@luminex.local","password":"luminex-demo"}' > /dev/null
+}
+
+if [[ -n "${ROLLBACK_BACKEND_IMAGE:-}" || -n "${ROLLBACK_FRONTEND_IMAGE:-}" ]]; then
+  test -n "${ROLLBACK_BACKEND_IMAGE:-}"
+  test -n "${ROLLBACK_FRONTEND_IMAGE:-}"
+  BACKEND_IMAGE="$ROLLBACK_BACKEND_IMAGE" FRONTEND_IMAGE="$ROLLBACK_FRONTEND_IMAGE" \
+    "${compose[@]}" up -d --wait --wait-timeout 150 --no-build
+  probe_previous_release
+  "${compose[@]}" exec -T postgres pg_dump -U postgres -Fc --no-owner --no-acl luminex_smoke > "$evidence/rollback.dump"
+fi
 
 "${compose[@]}" up -d --wait --wait-timeout 150 --no-build
 "${compose[@]}" exec -T postgres psql -U postgres -d luminex_smoke -v ON_ERROR_STOP=1 <<'SQL'
@@ -119,3 +135,16 @@ curl -fsS "$backend/ready" > /dev/null
 capture_cash_evidence luminex_smoke > "$evidence/restored.txt"
 diff "$evidence/original.txt" "$evidence/restored.txt"
 echo 'Cash pilot recovery passed: restore matches cash, bill, receipt, close, audit and inventory; readiness recovers after PostgreSQL restart.'
+
+if [[ -s "$evidence/rollback.dump" ]]; then
+  "${compose[@]}" stop frontend backend
+  # This project owns its PostgreSQL service and database.
+  "${compose[@]}" exec -T postgres dropdb -U postgres luminex_smoke
+  "${compose[@]}" exec -T postgres createdb -U postgres luminex_smoke
+  "${compose[@]}" exec -T postgres pg_restore -U postgres --no-owner --no-acl --exit-on-error \
+    -d luminex_smoke < "$evidence/rollback.dump"
+  BACKEND_IMAGE="$ROLLBACK_BACKEND_IMAGE" FRONTEND_IMAGE="$ROLLBACK_FRONTEND_IMAGE" \
+    "${compose[@]}" up -d --wait --wait-timeout 150 --no-build
+  probe_previous_release
+  echo 'Rollback rehearsal passed: previous images started after restoring the pre-upgrade database and staff can sign in.'
+fi

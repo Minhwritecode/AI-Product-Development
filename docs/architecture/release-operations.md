@@ -38,6 +38,9 @@
    đúng hai digest, khởi động Compose và PostgreSQL tạm, chạy Chrome, hàng chờ QR,
    phục vụ, thu tiền, nhập và chuyển kho, báo cáo, restore và gián đoạn PostgreSQL.
    Kết quả ghi digest vào Actions Summary.
+   Điền `rollback_tag` để chạy thêm rollback trong Compose tạm. Workflow chụp
+   database khi chạy cặp image cũ, nâng cấp và chạy nghiệm thu, sau đó phục hồi
+   snapshot trước nâng cấp và kiểm tra đăng nhập trên cặp image cũ.
 3. Đặt hai digest đã qua diễn tập trên môi trường staging và triển khai theo
    hạ tầng của nhà hàng. Bật `verify_staging` trong workflow khi đã cấu hình biến
    `STAGING_ORIGIN` của GitHub Environment `staging` thành origin HTTPS.

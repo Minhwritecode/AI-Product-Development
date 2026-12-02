@@ -11,6 +11,9 @@ on:
         description: Check HTTPS endpoints of the configured staging environment
         default: false
         type: boolean
+      rollback_tag:
+        description: Optional published beta or RC tag to rehearse rollback to
+        type: string
 
 permissions:
   contents: read
@@ -32,10 +35,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          ROLLBACK_TAG: ${{ inputs.rollback_tag }}
         run: |
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(beta|rc)\.[0-9]+$ ]]
-          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json body,isDraft,isPrerelease > "$RUNNER_TEMP/pilot-release.json"
-          node scripts/staging-release-images.mjs "$RUNNER_TEMP/pilot-release.json" >> "$GITHUB_ENV"
+          resolve_release() {
+            local tag="$1" prefix="$2"
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(beta|rc)\.[0-9]+$ ]]
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body,isDraft,isPrerelease > "$RUNNER_TEMP/pilot-release.json"
+            node scripts/staging-release-images.mjs "$RUNNER_TEMP/pilot-release.json" "$prefix" >> "$GITHUB_ENV"
+          }
+          resolve_release "$RELEASE_TAG" ""
+          if [[ -n "$ROLLBACK_TAG" ]]; then
+            [[ "$ROLLBACK_TAG" != "$RELEASE_TAG" ]]
+            resolve_release "$ROLLBACK_TAG" ROLLBACK_
+          fi
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: Exercise the published images on disposable PostgreSQL
         env:
@@ -43,6 +55,10 @@ jobs:
         run: |
           docker pull "$BACKEND_IMAGE"
           docker pull "$FRONTEND_IMAGE"
+          if [[ -n "${ROLLBACK_BACKEND_IMAGE:-}" ]]; then
+            docker pull "$ROLLBACK_BACKEND_IMAGE"
+            docker pull "$ROLLBACK_FRONTEND_IMAGE"
+          fi
           bash scripts/smoke-compose.sh
           printf '### Rehearsal evidence\n- Backend: `%s`\n- Frontend: `%s`\n' \
             "$BACKEND_IMAGE" "$FRONTEND_IMAGE" >> "$GITHUB_STEP_SUMMARY"
