@@ -153,6 +153,15 @@ toán liên kết nguồn. Bút toán đã đảo, tồn âm và số dư cần 
 đột. Phiếu nhập và chuyển hàng gốc vẫn dùng ID và lịch sử ban đầu. Lệnh ghi
 yêu cầu `Idempotency-Key`.
 
+Kiểm kê và hao hụt có lệnh `/approve` và `/reject` sau ID chứng từ đã gửi.
+Từ chối cần lý do. Dashboard tách phiếu chờ duyệt khỏi giá trị hao hụt đã duyệt.
+`GET /api/v1/branches/:branchId/inventory-periods/:businessDate` xem trạng thái
+ngày theo múi giờ chi nhánh. Owner, Admin và Manager được gọi `/lock` khi
+đã xử lý các chứng từ nháp hoặc chờ duyệt. `/reopen` dành cho Owner và Admin.
+Hai lệnh cần lý do và `Idempotency-Key`. Khóa áp dụng cho kiểm kê, hao hụt và
+ghi điều chỉnh trong ngày. Điều chỉnh của một ngày đã khóa được ghi trong
+kỳ đang mở bằng bút toán mới liên kết nguồn.
+
 PO giữ số lượng theo đơn vị đặt với nhà cung cấp. Kho có thể xác nhận bằng
 đơn vị mua, đơn vị tồn hoặc một đơn vị cùng chiều đo trong danh mục. API quy
 đổi phần đạt, hỏng và từ chối trước khi so với số lượng còn lại trên PO. Chỉ

@@ -603,6 +603,49 @@ export function registerOperationsRoutes(
     );
   }
 
+  const inventoryPeriodParams = {
+    type: 'object', required: ['branchId', 'businessDate'],
+    properties: { branchId: { type: 'string', minLength: 1 }, businessDate: { type: 'string', format: 'date' } }
+  };
+
+  const inventoryReason = { type: 'object', required: ['reason'], additionalProperties: false,
+    properties: { reason: { type: 'string', minLength: 3, maxLength: 200 } } };
+
+  const periodPath = '/api/v1/branches/:branchId/inventory-periods/:businessDate';
+
+  app.get<{ Params: { branchId: string; businessDate: string } }>(periodPath,
+    { preHandler: authenticate, schema: { params: inventoryPeriodParams } }, async (request, reply) => {
+      assert(operationsRepository.inventoryPeriod, 'NOT_AVAILABLE', 'Khóa kỳ kiểm kê cần PostgreSQL', 503);
+      const { branchId, businessDate } = request.params;
+
+      return reply.header('Cache-Control', 'no-store').send(envelope(await operationsRepository.inventoryPeriod(actor(request), branchId, businessDate), request.id));
+    });
+
+  for (const action of ['lock', 'reopen'] as const) {
+    app.post<{ Params: { branchId: string; businessDate: string }; Body: { reason: string } }>(periodPath + '/' + action,
+      { preHandler: authenticate, schema: { params: inventoryPeriodParams, body: inventoryReason } }, async (request) => {
+        assert(operationsRepository.changeInventoryPeriod, 'NOT_AVAILABLE', 'Khóa kỳ kiểm kê cần PostgreSQL', 503);
+        const { branchId, businessDate } = request.params;
+        const reason = request.body.reason.trim();
+        assert(reason.length >= 3, 'VALIDATION_ERROR', 'Nhập lý do thay đổi kỳ kiểm kê', 422);
+
+        return envelope(await operationsRepository.changeInventoryPeriod(actor(request), branchId, businessDate, action, reason, request.id, readIdempotencyKey(request)), request.id);
+      });
+  }
+
+  for (const kind of ['daily-counts', 'wastage'] as const) {
+    for (const action of ['approve', 'reject'] as const) {
+      app.post<{ Params: { id: string }; Body: { reason: string } }>(`/api/v1/${kind}/:id/${action}`,
+        { preHandler: authenticate, schema: action === 'reject' ? { body: inventoryReason } : undefined }, async (request) => {
+          assert(operationsRepository.reviewInventoryRecord, 'NOT_AVAILABLE', 'Duyệt chứng từ cần PostgreSQL', 503);
+          const reason = action === 'reject' ? request.body.reason.trim() : undefined;
+          assert(action !== 'reject' || (reason && reason.length >= 3), 'VALIDATION_ERROR', 'Nhập lý do từ chối', 422);
+
+          return envelope(await operationsRepository.reviewInventoryRecord(actor(request), kind, request.params.id, action, reason, request.id, readIdempotencyKey(request)), request.id);
+        });
+    }
+  }
+
   app.post<{ Body: CreateDailyCountInput }>('/api/v1/daily-counts', { preHandler: authenticate, schema: dailyCountSchema }, async (request, reply) => {
     return reply.code(201).send(envelope(await operationsRepository.createDailyCount(actor(request), readBody<CreateDailyCountInput>(request), request.id, readIdempotencyKey(request)), request.id));
   });

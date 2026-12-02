@@ -169,6 +169,12 @@ export type DailyCount = { id: string; branchId: string; businessDate: string; s
 
 export type WastageRecord = { id: string; branchId: string; ingredientId: string; quantity: number; unit: string; reason: string; standardPrice: number; value: number; status: WastageStatus; note?: string; createdAt: string };
 
+export type InventoryPeriod = { branchId: string; businessDate: string; locked: boolean; reason?: string; updatedAt?: string };
+
+export type InventoryRecordKind = 'daily-counts' | 'wastage';
+
+export type InventoryReview = 'approve' | 'reject';
+
 export type BohWorkspace = { stockLocations?: Array<{ id: string; kind: 'WAREHOUSE' | 'BRANCH'; label: string }>; purchaseOrders: PurchaseOrder[]; receipts: GoodsReceipt[]; stockBalances: StockBalance[]; stockRequests: StockRequest[]; dailyCounts: DailyCount[]; wastage: WastageRecord[]; ledger: StockLedgerEntry[] };
 
 export type DashboardMetric = { value: number; unit: 'COUNT' | 'VND' | 'STOCK_UNITS' | 'NOT_AVAILABLE'; sourceCount: number };
@@ -194,6 +200,7 @@ export type DashboardReport = {
     pendingStockRequests: DashboardMetric;
     varianceValue: DashboardMetric;
     wastageValue: DashboardMetric;
+    pendingWastage: DashboardMetric;
     incompleteTheoryCount: DashboardMetric;
   };
   lowStock: DashboardLowStock[];
@@ -279,4 +286,7 @@ export type OperationsRepository = {
   listStockAdjustments?(actor: Actor, branchId: string): Promise<StockAdjustment[]>;
   createStockAdjustment?(actor: Actor, input: CreateStockAdjustmentInput, requestId: string, key: string): Promise<StockAdjustment>;
   commandStockAdjustment?(actor: Actor, id: string, command: StockAdjustmentCommand, reason: string | undefined, requestId: string, key: string): Promise<StockAdjustment>;
+  inventoryPeriod?(actor: Actor, branchId: string, businessDate: string): Promise<InventoryPeriod>;
+  changeInventoryPeriod?(actor: Actor, branchId: string, businessDate: string, action: 'lock' | 'reopen', reason: string, requestId: string, key: string): Promise<InventoryPeriod>;
+  reviewInventoryRecord?(actor: Actor, kind: InventoryRecordKind, id: string, action: InventoryReview, reason: string | undefined, requestId: string, key: string): Promise<{ id: string; status: 'APPROVED' | 'REJECTED' }>;
 };

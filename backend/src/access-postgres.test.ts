@@ -310,7 +310,10 @@ it.skipIf(!databaseUrl)('isolates roles by branch, separates purchasing and rece
       { location_id: 'location_warehouse', quantity: 12750, unit: 'g' }
     ]);
 
-    const dailyCount = await command('daily-counts', { branchId: cashier, businessDate: '2026-12-01',
+    const today = await pool.query<{ day: string }>('SELECT (now() AT TIME ZONE timezone)::date::text AS day FROM branches WHERE id=$1', [cashier]);
+    const businessDate = today.rows[0].day;
+
+    const dailyCount = await command('daily-counts', { branchId: cashier, businessDate,
       lines: [{ ingredientId: 'ingredient_chicken', openingQuantity: 1, receivedQuantity: 0.25, closingQuantity: 1, unit: 'kg' }] });
 
     expect(dailyCount.statusCode).toBe(201);
@@ -322,6 +325,36 @@ it.skipIf(!databaseUrl)('isolates roles by branch, separates purchasing and rece
     const wastage = await command('wastage', loss);
     expect(wastage.statusCode).toBe(201);
     expect(wastage.json().data).toMatchObject({ quantity: 500, unit: 'g', standardPrice: 125000, value: 62500 });
+
+    const periodPath = `branches/${cashier}/inventory-periods/${businessDate}`;
+    const reason = { reason: 'Chốt kiểm kê sau đối soát' };
+    expect((await command(`${periodPath}/lock`, reason)).statusCode).toBe(409);
+    const countPath = `daily-counts/${dailyCount.json().data.id}`;
+    const wastagePath = `wastage/${wastage.json().data.id}`;
+    expect((await command(`${countPath}/submit`)).statusCode).toBe(200);
+    expect((await command(`${wastagePath}/submit`)).statusCode).toBe(200);
+    expect((await command(`${wastagePath}/reject`, { reason: '  ' })).statusCode).toBe(422);
+    expect((await command(`${wastagePath}/reject`, { reason: 'Cần đối chiếu chứng từ' })).json().data.status).toBe('REJECTED');
+    expect((await command(`${wastagePath}/submit`)).statusCode).toBe(200);
+    const reportUrl = `/api/v1/dashboard/summary?branchIds=${cashier}`;
+    const pendingReport = await app.inject({ url: reportUrl, headers: owner });
+    expect(pendingReport.json().data.summary).toMatchObject({ pendingWastage: { value: 1 }, wastageValue: { value: 0 } });
+    expect((await command(`${wastagePath}/approve`)).json().data.status).toBe('APPROVED');
+    expect((await command(`${countPath}/approve`)).json().data.status).toBe('APPROVED');
+    const closed = await command(`${periodPath}/lock`, reason);
+    expect(closed.statusCode, closed.body).toBe(200);
+    expect(closed.json().data).toMatchObject({ locked: true, businessDate });
+    expect((await command('wastage', loss)).json().error.code).toBe('PERIOD_LOCKED');
+
+    const frozen = await pool.query(
+      'SELECT status FROM daily_counts WHERE branch_id=$1 UNION ALL SELECT status FROM wastage_records WHERE branch_id=$1', [cashier]
+    );
+
+    expect(frozen.rows.map(({ status }) => status)).toEqual(['LOCKED', 'LOCKED']);
+    const postedReport = await app.inject({ url: reportUrl, headers: owner });
+    expect(postedReport.json().data.summary).toMatchObject({ pendingWastage: { value: 0 }, wastageValue: { value: 62500 } });
+    expect((await command(`${periodPath}/reopen`, { reason: 'Mở lại theo duyệt vận hành' })).json().data).toMatchObject({ locked: false });
+    expect((await command('wastage', loss)).statusCode).toBe(201);
 
     await setRoles(cashier, member, []);
     expect((await app.inject({ url: `/api/v1/branches/${cashier}/billing`, headers: memberAuth })).statusCode).toBe(403);
