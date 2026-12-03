@@ -57,17 +57,22 @@ export function registerFohRoutes(app: FastifyInstance, fohRepository: FohReposi
     return envelope(await fohRepository.leaveQueue(request.params.queueId, readGuestAccessToken(request), readIdempotencyKey(request)), request.id);
   });
 
-  app.get<{ Querystring: { branchId: string } }>('/api/v1/foh/queues', { preHandler: authenticate }, async (request) => {
+  app.get<{ Querystring: { branchId: string } }>('/api/v1/foh/queues', { preHandler: authenticate,
+    schema: { querystring: { type: 'object', required: ['branchId'], properties: { branchId: { type: 'string', minLength: 1 } } } }
+  }, async (request) => {
     return envelope(await fohRepository.listQueue(actor(request), request.query.branchId), request.id);
   });
 
   app.post<{ Params: { queueId: string; command: 'call' | 'seat' | 'cancel' | 'expire' }; Body: { reason?: string } }>(
     '/api/v1/foh/queues/:queueId/:command',
-    { preHandler: authenticate },
+    { preHandler: authenticate, schema: { body: { anyOf: [
+      { type: 'object', additionalProperties: false, properties: { reason: { type: 'string', maxLength: 200 } } },
+      { type: 'null' }
+    ] } } },
     async (request) => {
       assert(['call', 'seat', 'cancel', 'expire'].includes(request.params.command), 'VALIDATION_ERROR', 'Unsupported queue command');
 
-      return envelope(await fohRepository.commandQueue(actor(request), request.params.queueId, request.params.command, request.id, readBody<{ reason?: string }>(request).reason), request.id);
+      return envelope(await fohRepository.commandQueue(actor(request), request.params.queueId, request.params.command, request.id, readBody<{ reason?: string }>(request).reason?.trim()), request.id);
     }
   );
 

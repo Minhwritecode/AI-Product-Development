@@ -52,8 +52,11 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   const app = Fastify({ logger: true, disableRequestLogging: true, bodyLimit: 262144, trustProxy: options.trustOneProxy ? (_address, hop) => hop === 0 : false });
   const repository = options.repository ?? createMemoryRepository();
   const operationsRepository = options.operationsRepository ?? createMemoryOperationsRepository();
-  const fohRepository = options.fohRepository ?? createMemoryFohRepository();
   const floorRepository = options.floorRepository ?? createMemoryFloorRepository();
+
+  const fohRepository = options.fohRepository ?? createMemoryFohRepository(async (current, branchId) =>
+    (await floorRepository.board(current, branchId)).tables.filter((table) => table.status === 'READY'));
+
   const stationRepository = options.stationRepository ?? createMemoryStationRepository(operationsRepository);
   const orderRepository = options.orderRepository ?? createMemoryOrderRepository(stationRepository);
   const jwtSecret = options.jwtSecret ?? process.env.JWT_SECRET ?? 'luminex-local-development-secret';

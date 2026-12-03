@@ -3,7 +3,8 @@ import type pg from 'pg';
 import { assert, assertPermission } from '../platform/errors.js';
 import { commandFingerprint, replayIdentity } from '../platform/replay-identity.js';
 import type { Actor } from '../platform/types.js';
-import type { CreateQueueInput, FohRepository, FrontDoorStatus, OperatingState, QueueEntry, Reservation, ReservationChange } from './types.js';
+import { matchQueueTables } from './queue-fit.js';
+import type { CreateQueueInput, FohRepository, FrontDoorStatus, OperatingState, QueueEntry, QueueTable, Reservation, ReservationChange } from './types.js';
 
 type QueueRow = { id: string; branch_id: string; queue_code: string; status: QueueEntry['status']; party_size: number; time_budget_minutes: number; language: QueueEntry['language']; nickname?: string; notification_opt_in: boolean; created_at: string; called_at?: string; completed_at?: string };
 
@@ -176,9 +177,20 @@ export function createPostgresFohRepository(pool: pg.Pool): FohRepository {
 
     async listQueue(actor: Actor, branchId) {
       assertPermission(actor, 'queue:read', branchId);
-      const result = await pool.query<QueueRow>('SELECT id, branch_id, queue_code, status, party_size, time_budget_minutes, language, nickname, notification_opt_in, created_at, called_at, completed_at FROM queue_entries WHERE branch_id = $1 ORDER BY created_at ASC', [branchId]);
 
-      return result.rows.map((row) => mapQueue(row, ''));
+      const [result, ready] = await Promise.all([
+        pool.query<QueueRow>('SELECT id, branch_id, queue_code, status, party_size, time_budget_minutes, language, nickname, notification_opt_in, created_at, called_at, completed_at FROM queue_entries WHERE branch_id = $1 ORDER BY created_at, id', [branchId]),
+        pool.query<QueueTable>(
+          `SELECT t.label, t.capacity FROM restaurant_tables t
+             JOIN areas a ON a.id = t.area_id
+             LEFT JOIN table_holds hold ON hold.table_id = t.id
+             WHERE a.branch_id = $1 AND a.status = 'ACTIVE'
+               AND (t.status = 'READY' OR (t.status = 'HELD' AND hold.expires_at <= now()))
+               AND (hold.table_id IS NULL OR hold.expires_at <= now())`, [branchId]
+        )
+      ]);
+
+      return matchQueueTables(result.rows.map((row) => mapQueue(row, '')), ready.rows);
     },
 
     async listReservations(actor, branchId, date) {
@@ -198,6 +210,16 @@ export function createPostgresFohRepository(pool: pg.Pool): FohRepository {
         assert(command !== 'cancel' || Boolean(reason?.trim()), 'VALIDATION_ERROR', 'Cancellation reason is required');
         const allowed: Record<typeof command, QueueEntry['status']> = { call: 'CALLED', seat: 'SEATED', cancel: 'CANCELLED', expire: 'EXPIRED' };
         assert((command === 'call' && result.rows[0].status === 'WAITING') || (command === 'seat' && result.rows[0].status === 'CALLED') || (command === 'cancel' && ['WAITING', 'CALLED'].includes(result.rows[0].status)) || (command === 'expire' && ['WAITING', 'CALLED'].includes(result.rows[0].status)), 'CONFLICT', 'Queue entry cannot transition from this state', 409);
+
+        if (command === 'call' && (reason?.length ?? 0) < 3) {
+          const firstWaiting = await client.query<{ id: string }>(
+            "SELECT id FROM queue_entries WHERE branch_id = $1 AND status = 'WAITING' ORDER BY created_at, id LIMIT 1",
+            [result.rows[0].branch_id]
+          );
+
+          assert(firstWaiting.rows[0]?.id === queueId, 'VALIDATION_ERROR', 'Nhập lý do khi gọi nhóm đến sau.', 422);
+        }
+
         const updated = await client.query<QueueRow>(`UPDATE queue_entries SET status = $2, called_at = CASE WHEN $2 = 'CALLED' THEN now() ELSE called_at END, completed_at = CASE WHEN $2 IN ('SEATED', 'CANCELLED', 'EXPIRED') THEN now() ELSE completed_at END WHERE id = $1 RETURNING id, branch_id, queue_code, status, party_size, time_budget_minutes, language, nickname, notification_opt_in, created_at, called_at, completed_at`, [queueId, allowed[command]]);
 
         await client.query('INSERT INTO audit_logs (branch_id, actor_id, action, entity_type, entity_id, request_id, reason) VALUES ($1, $2, $3, $4, $5, $6, $7)', [result.rows[0].branch_id, actor.id, `QUEUE_${command.toUpperCase()}`, 'QUEUE_ENTRY', queueId, requestId, reason ?? null]);
