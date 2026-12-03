@@ -1,6 +1,7 @@
 import { registerDeviceRoutes } from './notifications/device-routes.js';
 import pg from 'pg';
 import { registerInsightsRoutes } from './insights/routes.js';
+import { registerStockDayRoutes } from './stock-day/routes.js';
 import cors from '@fastify/cors';
 import fastifyJwt from '@fastify/jwt';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
@@ -131,6 +132,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
 
   if (options.insightsPool) {
     registerInsightsRoutes(app, options.insightsPool, authenticate);
+    registerStockDayRoutes(app, options.insightsPool, authenticate);
     registerDeviceRoutes(app, options.insightsPool, authenticate, options.devicePushEnabled ?? false);
   }
 

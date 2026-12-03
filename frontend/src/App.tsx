@@ -8,11 +8,17 @@ import { api, sessionRejectedEvent } from './lib/client';
 
 const InsightsPanel = lazy(() => import('./features/insights/InsightsPanel').then((module) => ({ default: module.InsightsPanel })));
 
+const ShiftIncidentsPanel = lazy(() => import('./features/insights/ShiftIncidentsPanel').then((module) => ({ default: module.ShiftIncidentsPanel })));
+
 const BillingPanel = lazy(() => import('./features/billing/BillingPanel').then((module) => ({ default: module.BillingPanel })));
 
 const BohDashboardPanel = lazy(() => import('./features/boh/BohDashboardPanel').then((module) => ({ default: module.BohDashboardPanel })));
 
 const BohInventoryPanel = lazy(() => import('./features/boh/BohInventoryPanel').then((module) => ({ default: module.BohInventoryPanel })));
+
+const StockDayPanel = lazy(() => import('./features/stock-day/StockDayPanel').then((module) => ({ default: module.StockDayPanel })));
+
+const StockIncidentForm = lazy(() => import('./features/stock-day/StockIncidentForm').then((module) => ({ default: module.StockIncidentForm })));
 
 const MasterDataPanel = lazy(() => import('./features/boh/MasterDataPanel').then((module) => ({ default: module.MasterDataPanel })));
 
@@ -40,15 +46,18 @@ const navigation = [
     { id: 'floor', label: 'Bàn và vệ sinh', icon: 'grid' },
     { id: 'kds', label: 'Bếp và quầy bar', icon: 'box' },
     { id: 'serving', label: 'Phục vụ món', icon: 'check' },
+    { id: 'stock-incident', label: 'Báo sự cố kho', icon: null },
     { id: 'billing', label: 'Thu ngân', icon: 'box' }
   ] },
   { label: 'Kho và dữ liệu', items: [
     { id: 'boh', label: 'Kho và mua hàng', icon: 'box' },
+    { id: 'stock-day', label: 'Tồn kho trong ngày', icon: null },
     { id: 'master', label: 'Danh mục và thực đơn', icon: 'layers' },
     { id: 'dashboard', label: 'Báo cáo kho', icon: 'chart' },
     { id: 'insights', label: 'Báo cáo vận hành', icon: 'chart' }
   ] },
   { label: 'Quản trị', items: [
+    { id: 'incidents', label: 'Sự cố trong ca', icon: null },
     { id: 'setup', label: 'Cấu hình chi nhánh', icon: 'grid' },
     { id: 'people', label: 'Nhân sự và ca làm', icon: 'layers' }
   ] }
@@ -95,7 +104,7 @@ function Sidebar({ view, onView, onLogout, allowed }: {
           <p>{group.label}</p>
           {items.map((item) => <button key={item.id} className={`nav-item ${view === item.id ? 'active' : ''}`}
             aria-current={view === item.id ? 'page' : undefined} onClick={() => onView(item.id)}>
-            <Icon name={item.icon} />{item.label}
+            {item.icon && <Icon name={item.icon} />}{item.label}
           </button>)}
         </div>;
       })}
@@ -127,15 +136,18 @@ function allowedViews(user: BranchAccess, canManageCatalogue: boolean): View[] {
     serving: managesBranch ? canReadQueue && has('queue:write') : user.roles.includes('SERVER'),
     billing: managesBranch || user.roles.includes('CASHIER'),
     boh: has('boh:read'),
+    'stock-day': has('boh:read'),
+    'stock-incident': !has('inventory:count') && user.roles.some((role) => role === 'SERVER' || role === 'KITCHEN' || role === 'BAR'),
     master: canManageCatalogue,
     dashboard: has('dashboard:read'),
     insights: managesBranch,
+    incidents: managesBranch,
     setup: has('area:write') || has('table:write'),
     people: staffWrite
   };
 
   // Put station-specific work ahead of shared views when there is no deep link.
-  const order: View[] = ['billing', 'kds', 'serving', 'foh', 'floor', 'boh', 'master', 'dashboard', 'insights', 'people', 'setup'];
+  const order: View[] = ['billing', 'kds', 'serving', 'foh', 'floor', 'boh', 'stock-day', 'stock-incident', 'master', 'dashboard', 'incidents', 'insights', 'people', 'setup'];
 
   if (managesBranch && access.floor) return ['floor', ...order.filter((view) => view !== 'floor' && access[view])];
 
@@ -202,7 +214,7 @@ function App() {
   const [branchSetup, setBranchSetup] = useState<Branch | null>(null);
   const [setupFailed, setSetupFailed] = useState(false);
   const [setupRetry, setSetupRetry] = useState(0);
-  const [selectedBranchId, setSelectedBranchId] = useState('');
+  const [selectedBranchId, setSelectedBranchId] = useState(() => new URLSearchParams(window.location.search).get('branchId') ?? '');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -266,7 +278,7 @@ function App() {
 
         setUser(context.user);
         setBranches(context.branches);
-        setSelectedBranchId(context.branches[0]?.id ?? '');
+        setSelectedBranchId((selected) => context.branches.some((branch) => branch.id === selected) ? selected : context.branches[0]?.id ?? '');
       } catch {
         if (current) setRestoreFailed(true);
       } finally {
@@ -420,6 +432,11 @@ function App() {
         {activeView === 'serving' && <ServingPanel api={api} token={token} branchId={branch.id} />}
         {activeView === 'billing' && <BillingPanel api={api} token={token} branchId={branch.id} managers={access.roles.some((role) => managementRoles.includes(role))} />}
         {activeView === 'insights' && <InsightsPanel api={api} token={token} branchId={branch.id} branches={branches.filter((item) => (user.branchAccess?.[item.id] ?? user).roles.some((role) => managementRoles.includes(role)))} />}
+        {activeView === 'incidents' && <ShiftIncidentsPanel token={token} branchId={branch.id} timezone={branch.timezone}
+          canAcknowledge={hasPermission(access, 'task:write')} canReadStock={hasPermission(access, 'boh:read')} />}
+        {activeView === 'stock-day' && <StockDayPanel token={token} branchId={branch.id}
+          canWrite={hasPermission(access, 'inventory:count')} onOpenRequest={() => selectView('boh')} />}
+        {activeView === 'stock-incident' && <StockIncidentForm token={token} branchId={branch.id} />}
         {activeView === 'dashboard' && <BohDashboardPanel api={api} token={token} branchIds={[branch.id]} branches={branches.filter((item) => hasPermission(user.branchAccess?.[item.id] ?? user, 'dashboard:read'))} onError={setError} />}
         {activeView === 'people' && <StaffOperationsPanel token={token} branchId={branch.id} onNotice={setNotice} onError={setError} />}
         {activeView === 'master' && <MasterDataPanel token={token} branchId={branch.id} onNotice={setNotice} onError={setError} />}

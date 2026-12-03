@@ -1,0 +1,23 @@
+.shift-incidents { font-size: 1rem; }
+.shift-incidents-heading { align-items: flex-start; }
+.shift-incidents-heading p, .shift-incidents-summary { margin-block: .5rem; }
+.shift-incidents-summary { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; }
+.incident-list { margin: 0; padding: 0 1rem; list-style: none; }
+.incident-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(7rem, 1fr) minmax(7rem, 1fr) auto; align-items: center; gap: .75rem 1.25rem; padding: 1rem 0; }
+.incident-row + .incident-row { border-top: 1px solid var(--border, #d9dce2); }
+.incident-item { min-width: 0; overflow-wrap: anywhere; }
+.incident-item h2 { font-size: 1rem; margin: 0; }
+.incident-item p { margin: .35rem 0; }
+.incident-owner, .incident-time { display: grid; gap: .25rem; }
+.incident-source { display: inline-flex; align-items: center; min-height: 44px; text-decoration: underline; }
+.shift-incidents .button { min-height: 44px; }
+.shift-incidents-empty { padding: 1rem; }
+.shift-incidents-risk { padding: 1rem; }
+.shift-incidents-risk h2 { font-size: 1.125rem; margin: 0; }
+.shift-incidents-risk ul { padding-inline-start: 1.25rem; }
+
+@media (max-width: 880px) {
+  .incident-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .incident-item { grid-column: 1 / -1; }
+  .incident-row .button { justify-self: start; }
+}

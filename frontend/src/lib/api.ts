@@ -1,5 +1,6 @@
 import type { OperationalReport, PosSale, PosReview, RecipeSuggestion, Copilot, Topic } from '../features/insights/types';
 import type { BillingBill, BillingBody, BillingWorkspace, Receipt, Reconciliation } from '../features/billing/types';
+import type { StockDayCommand, StockDayReport } from '../features/stock-day/types';
 
 export type ApiError = { code: string; message: string; fields?: Record<string, string | number | boolean | null> };
 
@@ -168,6 +169,14 @@ export type GuestServiceStatus = { asOf: string; rounds: Array<{ number: number;
 
 export type StationCommand = 'accept' | 'start' | 'ready' | 'delay' | 'reject' | 'shortage' | 'handover' | 'pick-up' | 'serve';
 
+export type ShiftIncident = {
+  id: string; kind: 'TICKET_DELAY' | 'TICKET_SHORTAGE' | 'QR_REQUEST' | 'CLEANING' | 'STOCK_ALERT';
+  sourceId: string; targetId: string; station: 'KITCHEN' | 'BAR' | null;
+  location: string; detail: string | null; owner: string | null; occurredAt: string; acknowledgedAt: string | null;
+};
+
+export type ShiftIncidents = { asOf: string; truncated: boolean; items: ShiftIncident[] };
+
 export type StationCommandDetails = { reason: string; recipientId?: string; lineIndex?: number; quantity?: number };
 
 export class ApiRequestError extends Error {
@@ -212,6 +221,11 @@ export function createApiClient(baseUrl: string, onUnauthorized?: (token: string
   }
 
   return {
+    shiftIncidents: (token: string, branchId: string) => request<ShiftIncidents>(`/v1/branches/${encodeURIComponent(branchId)}/shift-incidents`, {}, token),
+    acknowledgeShiftIncident: (token: string, branchId: string, id: string, key: string) =>
+      request<{ id: string; acknowledged: boolean }>(`/v1/branches/${encodeURIComponent(branchId)}/shift-incidents/${encodeURIComponent(id)}/acknowledge`, {
+        method: 'POST', headers: { 'Idempotency-Key': key }
+      }, token),
     operationalReport: (token: string, branchId: string, day?: string, shiftId?: string, exportFile = false) => {
       const query = new URLSearchParams();
 
@@ -319,6 +333,14 @@ export function createApiClient(baseUrl: string, onUnauthorized?: (token: string
     createRecipe: (token: string, input: { menuItemId: string; stationCode: 'KITCHEN' | 'BAR'; lines: { ingredientId: string; quantity: number; unit: string }[] }) => request<RecipeVersion>('/v1/recipes', { method: 'POST', body: JSON.stringify(input) }, token),
     publishRecipe: (token: string, recipeId: string) => request<RecipeVersion>(`/v1/recipes/${recipeId}/publish`, { method: 'POST' }, token),
     bohWorkspace: (token: string, branchId: string) => request<BohWorkspace>(`/v1/boh/workspace?branchId=${encodeURIComponent(branchId)}`, {}, token),
+    stockDay: (token: string, branchId: string, date?: string) =>
+      request<StockDayReport>(`/v1/branches/${encodeURIComponent(branchId)}/stock-day${date ? `?date=${encodeURIComponent(date)}` : ''}`, {}, token),
+    stockDayIncidentForm: (token: string, branchId: string) =>
+      request<{ date: string; locked: boolean; ingredients: Array<{ ingredientId: string; name: string; unit: string }> }>(
+        `/v1/branches/${encodeURIComponent(branchId)}/stock-day/incident-form`, {}, token),
+    commandStockDay: (token: string, branchId: string, { action, ...body }: StockDayCommand, key: string) =>
+      request<{ id: string }>(`/v1/branches/${encodeURIComponent(branchId)}/stock-day/${action}`,
+        { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(body) }, token),
     dashboardSummary: (token: string, branchIds: string[]) => request<DashboardReport>(`/v1/dashboard/summary?branchIds=${encodeURIComponent(branchIds.join(','))}`, {}, token),
     frontDoorStatus: (branchId: string) => request<FrontDoorStatus>(`/v1/guest/front-door/status?branchId=${encodeURIComponent(branchId)}`),
     joinQueue: (input: { branchId: string; partySize: number; timeBudgetMinutes: number; language: 'vi' | 'en'; nickname?: string; notificationOptIn?: boolean; contact?: string }, idempotencyKey: string) => request<QueueEntry>('/v1/guest/queues', { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input) }),

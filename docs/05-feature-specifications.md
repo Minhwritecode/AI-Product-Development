@@ -823,3 +823,21 @@ POST /api/v1/branches/:id/end-of-day/close
 - External POS/accounting import có schema validation, external event ID,
   quarantine/replay và reconciliation trước khi tác động inventory/financial data.
 - Export áp dụng cùng quyền với màn hình; PII/payment data có field-level policy.
+
+## F-26 Kiểm tồn trong ngày và cảnh báo kho
+
+- Nhân viên có quyền kiểm kê ghi lượng đếm đầu ngày bằng đơn vị tồn chuẩn của nguyên liệu. Chi nhánh dùng ngày theo múi giờ của mình. Dự kiến dùng lấy từ định lượng nhập tay hoặc trung bình các ngày có số liệu trong 14 ngày trước. Giao diện giữ riêng trạng thái thiếu dữ liệu.
+- Khi lượng đầu ngày chạm ngưỡng hoặc thấp hơn dự kiến, người có quyền có thể gửi yêu cầu bổ sung giữa hai kho qua luồng duyệt, xuất và nhận hàng hiện có. Nếu nhu cầu trong ca vượt dự kiến hoặc tồn ước tính chạm ngưỡng, màn quản lý hiển thị nguyên liệu cần kiểm tra.
+- Phục vụ, Bếp và Bar có thể báo sai món, đổ vỡ, hỏng hàng hoặc sử dụng chưa ghi nhận. Biểu mẫu chỉ cung cấp tên và đơn vị của nguyên liệu đang theo dõi trong ngày. Khi có lượng hao hụt, chứng từ đi qua bước duyệt hao hụt hiện có. Khách đông được ghi là thay đổi nhu cầu. Chốt cuối ngày giữ lượng đã ghi nhận và chênh lệch chưa giải thích riêng. Số đếm là bằng chứng để đối soát.
+
+## F-27 Hết món cấp chi nhánh
+
+- Báo thiếu từ phiếu Bếp/Bar tạo đề xuất cho chi nhánh của phiếu. Quản lý xác nhận tạm ngừng hoặc mở bán lại với lý do. Màn nhân viên, menu QR và kiểm tra khi gửi món dùng cùng trạng thái chi nhánh. Phiếu đã gửi giữ nội dung lúc gửi.
+
+## F-28 Hàng chờ theo cỡ nhóm
+
+- Lễ tân xem đề xuất bàn sẵn sàng theo sức chứa, lượt đã gọi và nhóm đến trước. Khi nhóm nhỏ có bàn phù hợp, giao diện giải thích vì sao nhóm lớn còn chờ. Nhân viên xác nhận thao tác. QR giữ khoảng chờ và tình trạng theo chi nhánh.
+
+## F-29 Sự cố trong ca
+
+- Quản lý xem phiếu trễ hoặc thiếu món, yêu cầu QR đang chờ, bàn cần vệ sinh và cảnh báo kho đang mở. Nhận xử lý lưu người nhận, thời điểm và audit. Thời gian từ lúc phát sinh đến lúc nhận hiển thị cùng liên kết nguồn. Kết thúc nghiệp vụ thực hiện tại phiếu, yêu cầu, bàn hoặc chứng từ gốc.
