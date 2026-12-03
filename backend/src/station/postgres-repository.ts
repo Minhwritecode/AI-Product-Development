@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
+import { reportStationShortage } from '../order/branch-availability.js';
 import { assert } from '../platform/errors.js';
 import { applyStationCommand, assertStationAccess, auditActions, servingCommand, servingTickets } from './service.js';
 import type { StationCode, StationRecipient, StationRepository, StationTicket, TicketStatus } from './types.js';
@@ -181,6 +182,8 @@ export function createPostgresStationRepository(pool: pg.Pool): StationRepositor
         }
 
         const result = updates.find((item) => item.id === ticketId) ?? ticket;
+
+        if (command.action === 'shortage') await reportStationShortage(client, result);
 
         if (command.action === 'delay' || command.action === 'shortage' || command.action === 'reject') {
           const label = { delay: 'Báo trễ', shortage: 'Thiếu món', reject: 'Từ chối' }[command.action];

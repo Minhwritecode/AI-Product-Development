@@ -119,7 +119,17 @@ export type FloorBoard = { tables: FloorTable[]; sessions: FloorSession[]; clean
 
 export type SessionOrder = { id: string; branchId: string; serviceSessionId: string; status: 'DRAFT' | 'SENT' | 'CANCELLED'; roundNumber: number; coursePolicy: 'AS_READY' | 'SERVE_TOGETHER'; lines: Array<{ menuItemId: string; quantity: number; modifierOptionIds?: string[]; allergenNote?: string; guestNote?: string; itemName: string; unitPrice: number; currency: string; stationCode: 'KITCHEN' | 'BAR' }> };
 
-export type GuestTableMenu = { branchId: string; tableId: string; tableLabel: string; serviceSessionId: string; items: Array<{ id: string; name: string; description: string; price: number; currency: string; allergenCodes: string[]; stationCode: 'KITCHEN' | 'BAR' }> };
+export type GuestTableMenu = { branchId: string; tableId: string; tableLabel: string; serviceSessionId: string; items: Array<{ id: string; name: string; description: string; price: number; currency: string; allergenCodes: string[]; stationCode: 'KITCHEN' | 'BAR'; available: boolean }> };
+
+export type MenuAvailabilityCommand = 'suspend' | 'resume' | 'dismiss';
+
+export type BranchMenuAvailability = {
+  unavailableItemIds: string[];
+  canManage: boolean;
+  items: Array<{ menuItemId: string; itemName: string; stationCode: StationCode; status: 'PENDING' | 'SOLD_OUT'; ticketId: string; reason: string; updatedAt: string }>;
+  postSendRejection: { rejected: number; sent: number } | null;
+  asOf: string;
+};
 
 export type FohRequest = { id: string; branchId: string; serviceSessionId: string; status: 'SUBMITTED' | 'ACKNOWLEDGED' | 'REJECTED' | 'COMPLETED'; lines: Array<{ menuItemId: string; quantity: number; modifierOptionIds?: string[]; allergenNote?: string; guestNote?: string }>; orderId?: string; createdAt: string };
 
@@ -273,9 +283,13 @@ export function createApiClient(baseUrl: string, onUnauthorized?: (token: string
     sendOrder: (token: string, orderId: string) => request<SessionOrder>(`/v1/orders/${encodeURIComponent(orderId)}/send`, { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() } }, token),
     guestServiceStatus: (tableToken: string) => request<GuestServiceStatus>('/v1/guest/table-status', { headers: { 'X-Table-Token': tableToken } }),
     guestTableMenu: (tableToken: string) => request<GuestTableMenu>('/v1/guest/table-menu', { headers: { 'X-Table-Token': tableToken } }),
-    submitGuestTableRequest: (tableToken: string, lines: FohRequest['lines']) => request<FohRequest>('/v1/guest/table-requests', { method: 'POST', headers: { 'X-Table-Token': tableToken, 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify({ lines }) }),
+    submitGuestTableRequest: (tableToken: string, lines: FohRequest['lines'], key: string = crypto.randomUUID()) => request<FohRequest>('/v1/guest/table-requests', { method: 'POST', headers: { 'X-Table-Token': tableToken, 'Idempotency-Key': key }, body: JSON.stringify({ lines }) }),
     fohRequests: (token: string, branchId: string) => request<FohRequest[]>(`/v1/foh/requests?branchId=${encodeURIComponent(branchId)}`, {}, token),
     commandFohRequest: (token: string, requestId: string, command: 'acknowledge' | 'reject' | 'complete') => request<FohRequest>(`/v1/foh/requests/${encodeURIComponent(requestId)}/${command}`, { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() } }, token),
+    menuAvailability: (token: string, branchId: string) => request<BranchMenuAvailability>(`/v1/branches/${encodeURIComponent(branchId)}/menu-availability`, {}, token),
+    commandMenuAvailability: (token: string, branchId: string, menuItemId: string, command: MenuAvailabilityCommand, reason: string, key: string) =>
+      request<{ status: 'SOLD_OUT' | 'AVAILABLE' }>(`/v1/branches/${encodeURIComponent(branchId)}/menu-availability/${encodeURIComponent(menuItemId)}/${command}`,
+        { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify({ reason }) }, token),
     stationTickets: (token: string, station: StationCode, branchId: string, status?: TicketStatus) => request<StationTicket[]>(`/v1/stations/${encodeURIComponent(station)}/tickets?branchId=${encodeURIComponent(branchId)}${status ? `&status=${encodeURIComponent(status)}` : ''}`, {}, token),
     servingQueue: (token: string, branchId: string) => request<StationTicket[]>(`/v1/branches/${encodeURIComponent(branchId)}/serving-queue`, {}, token),
     stationRecipients: (token: string, station: StationCode, branchId: string) => request<Array<{ id: string; name: string }>>(`/v1/stations/${station}/recipients?branchId=${encodeURIComponent(branchId)}`, {}, token),
