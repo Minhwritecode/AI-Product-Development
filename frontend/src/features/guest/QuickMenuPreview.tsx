@@ -21,9 +21,9 @@ function MenuItems({ items, language }: { items: GuestQuickMenuItem[]; language:
   </ul>;
 }
 
-export function QuickMenuPreview({ branchId, getMenu, language, budget, wait }: {
+export function QuickMenuPreview({ branchId, getMenu, language, budget, wait, canSuggest }: {
   branchId: string; getMenu: (branchId: string) => Promise<GuestQuickMenu>; language: Language;
-  budget: number; wait: FrontDoorStatus['estimatedWait'] | null;
+  budget: number; wait: FrontDoorStatus['estimatedWait'] | null; canSuggest: boolean;
 }) {
   const [menu, setMenu] = useState<GuestQuickMenu>();
   const [failed, setFailed] = useState(false);
@@ -57,7 +57,7 @@ export function QuickMenuPreview({ branchId, getMenu, language, budget, wait }: 
   }, [load]);
 
   const items = menu?.items ?? [];
-  const fitting = wait && !failed ? items.filter((item) => wait.max + item.prepMaxMinutes <= budget) : [];
+  const fitting = wait && canSuggest && !failed ? items.filter((item) => wait.max + item.prepMaxMinutes <= budget) : [];
   const remaining = fitting.length && wait ? items.filter((item) => wait.max + item.prepMaxMinutes > budget) : [];
 
   return <section className="quick-guest-menu" aria-labelledby="quick-guest-title" lang={language}>
@@ -70,8 +70,10 @@ export function QuickMenuPreview({ branchId, getMenu, language, budget, wait }: 
     </div>}
     {menu && !items.length && !failed && <p>{isVi ? 'Hiện chưa có món nhanh. Vui lòng hỏi nhân viên.' : 'No quick dishes are listed right now. Please ask the staff.'}</p>}
     {items.length > 0 && <>
-      <h3>{fitting.length ? (isVi ? 'Món có thể kịp' : 'Dishes that may fit') : (isVi ? 'Món nhanh của chi nhánh' : 'Quick dishes at this location')}</h3>
-      {wait && !failed && !fitting.length && <p>{isVi ? 'Chờ bàn và chuẩn bị món có thể lâu hơn quỹ thời gian đã chọn.' : 'Waiting for a table and preparing your dishes may take longer than your budget.'}</p>}
+      <div aria-live="polite">
+        <h3>{fitting.length ? (isVi ? 'Món có thể kịp' : 'Dishes that may fit') : (isVi ? 'Món nhanh của chi nhánh' : 'Quick dishes at this location')}</h3>
+        {wait && canSuggest && !failed && !fitting.length && <p>{isVi ? 'Chờ bàn và chuẩn bị món có thể lâu hơn quỹ thời gian đã chọn.' : 'Waiting for a table and preparing your dishes may take longer than your budget.'}</p>}
+      </div>
       <MenuItems items={fitting.length ? fitting : items} language={language} />
       {remaining.length > 0 && <details><summary>{isVi ? 'Món khác có thể lâu hơn' : 'Other dishes may take longer'} ({remaining.length})</summary>
         <MenuItems items={remaining} language={language} />

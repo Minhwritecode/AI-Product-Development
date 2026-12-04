@@ -197,8 +197,9 @@ export function GuestFrontDoor({ api, branchId }: Props) {
   const isVi = language === 'vi';
   const closed = status?.operatingState !== 'OPEN';
   const stateCopy = status ? operatingStateCopy[status.operatingState] : null;
+  const hasWaitEstimate = !stale && (status?.operatingState === 'OPEN' || status?.operatingState === 'FULL');
 
-  return <main className="guest-page"><div className="guest-orb" aria-hidden="true" /><section className="guest-card guest-front-door" aria-labelledby="guest-title">
+  return <main className="guest-page" lang={language}><div className="guest-orb" aria-hidden="true" /><section className="guest-card guest-front-door" aria-labelledby="guest-title">
     <header className="guest-header"><span className="guest-brand">LUMINEX</span><div className="language-toggle" role="group" aria-label={isVi ? 'Ngôn ngữ' : 'Language'}><button aria-pressed={isVi} className={isVi ? 'active' : ''} onClick={() => setLanguage('vi')}>VI</button><button aria-pressed={!isVi} className={!isVi ? 'active' : ''} onClick={() => setLanguage('en')}>EN</button></div></header>
     {entry ? <GuestQueueResult entry={entry} isVi={isVi} submitting={submitting} onLeave={() => void leave()} onRefresh={() => void refresh()} stale={stale} lastUpdatedAt={lastUpdatedAt} error={error} /> : <>
       <h1 id="guest-title">{isVi ? 'Tình trạng bàn' : 'Table availability'}</h1>
@@ -216,7 +217,7 @@ export function GuestFrontDoor({ api, branchId }: Props) {
         </select>
       </label>
       <QuickMenuPreview key={branchId} branchId={branchId} getMenu={api.guestQuickMenu} language={language} budget={timeBudgetMinutes}
-        wait={!stale && status?.operatingState === 'OPEN' ? status.estimatedWait : null} />
+        wait={hasWaitEstimate ? status.estimatedWait : null} canSuggest={!stale && !closed} />
       {!loading && status && <form className="guest-form" onSubmit={submit}>
           <label>{isVi ? 'Số khách' : 'Party size'}<input type="number" min="1" max="20" required value={partySize} aria-invalid={partySize < 1 || partySize > 20} onChange={(event) => setPartySize(Number(event.target.value))} /></label>
           {!stale && status.operatingState === 'OPEN' && status.estimatedWait.max > timeBudgetMinutes && <p className="field-help">{isVi ? 'Bạn có thể phải chờ bàn lâu hơn thời gian đã chọn.' : 'The table wait may exceed the time you have.'}</p>}
