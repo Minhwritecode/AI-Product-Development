@@ -9,6 +9,7 @@ import { createMemoryFloorRepository } from './floor/memory-repository.js';
 import { registerFloorRoutes } from './floor/routes.js';
 import type { FloorRepository } from './floor/types.js';
 import { createMemoryFohRepository } from './foh/memory-repository.js';
+import { registerQuickMenuRoutes } from './foh/quick-menu-routes.js';
 import { registerFohRoutes } from './foh/routes.js';
 import type { FohRepository } from './foh/types.js';
 import { createMemoryOperationsRepository } from './operations/memory-repository.js';
@@ -131,6 +132,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   if (options.billingRepository) registerBillingRoutes(app, options.billingRepository, authenticate, options.paymentGatewaySecret);
 
   if (options.insightsPool) {
+    registerQuickMenuRoutes(app, options.insightsPool, authenticate);
     registerInsightsRoutes(app, options.insightsPool, authenticate);
     registerStockDayRoutes(app, options.insightsPool, authenticate);
     registerDeviceRoutes(app, options.insightsPool, authenticate, options.devicePushEnabled ?? false);

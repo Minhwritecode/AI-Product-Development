@@ -841,3 +841,10 @@ POST /api/v1/branches/:id/end-of-day/close
 ## F-29 Sự cố trong ca
 
 - Quản lý xem phiếu trễ hoặc thiếu món, yêu cầu QR đang chờ, bàn cần vệ sinh và cảnh báo kho đang mở. Nhận xử lý lưu người nhận, thời điểm và audit. Thời gian từ lúc phát sinh đến lúc nhận hiển thị cùng liên kết nguồn. Kết thúc nghiệp vụ thực hiện tại phiếu, yêu cầu, bàn hoặc chứng từ gốc.
+
+## F-30 Menu nhanh qua QR tại cửa
+
+- Theo `FR-FOH-02` và `FR-FOH-03`. Khách chọn quỹ thời gian ngay trên QR. Mặc định 30 phút, có tiếng Việt và tiếng Anh. Chi nhánh cấu hình tên món song ngữ và khoảng thời gian chuẩn bị cho từng món. QR dùng giá và trạng thái mở bán từ thực đơn chính.
+- Nếu tình trạng bàn cập nhật và đang nhận khách, QR ưu tiên món khi tổng cận trên của thời gian chờ bàn và chuẩn bị nằm trong quỹ thời gian. Hai khoảng hiển thị riêng. Thời gian chuẩn bị tính từ lúc gọi món. Ước tính chưa gồm thời gian dùng bữa và thanh toán.
+- Khi thiếu ước tính bàn, tải menu lỗi hoặc chưa có món phù hợp, khách vẫn có hướng dẫn hỏi nhân viên. Món hết tại chi nhánh hoặc ngừng bán toàn nhà hàng được loại khỏi menu nhanh. Chọn món nhanh không gửi đơn và không thay đổi hàng chờ.
+- Owner, Admin hoặc Quản lý có quyền `queue:write` tại chi nhánh lưu qua `POST /api/v1/branches/:branchId/quick-menu/:menuItemId/save`, kèm `Idempotency-Key` và phiên bản cấu hình. Yêu cầu ghi đồng thời dùng phiên bản cũ trả `409`. Menu công khai đọc qua `GET /api/v1/guest/front-door/quick-menu?branchId=…`.

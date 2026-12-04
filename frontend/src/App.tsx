@@ -32,6 +32,8 @@ const ServingPanel = lazy(() => import('./features/foh/ServingPanel').then((modu
 
 const FohQueuePanel = lazy(() => import('./features/foh/FohQueuePanel').then((module) => ({ default: module.FohQueuePanel })));
 
+const QuickMenuSettingsPanel = lazy(() => import('./features/foh/QuickMenuSettingsPanel').then((module) => ({ default: module.QuickMenuSettingsPanel })));
+
 const StationKdsPanel = lazy(() => import('./features/kds/StationKdsPanel').then((module) => ({ default: module.StationKdsPanel })));
 
 const GuestFrontDoor = lazy(() => import('./features/guest/GuestFrontDoor').then((module) => ({ default: module.GuestFrontDoor })));
@@ -53,6 +55,7 @@ const navigation = [
     { id: 'boh', label: 'Kho và mua hàng', icon: 'box' },
     { id: 'stock-day', label: 'Tồn kho trong ngày', icon: null },
     { id: 'master', label: 'Danh mục và thực đơn', icon: 'layers' },
+    { id: 'quick-menu', label: 'Menu nhanh', icon: null },
     { id: 'dashboard', label: 'Báo cáo kho', icon: 'chart' },
     { id: 'insights', label: 'Báo cáo vận hành', icon: 'chart' }
   ] },
@@ -139,6 +142,7 @@ function allowedViews(user: BranchAccess, canManageCatalogue: boolean): View[] {
     'stock-day': has('boh:read'),
     'stock-incident': !has('inventory:count') && user.roles.some((role) => role === 'SERVER' || role === 'KITCHEN' || role === 'BAR'),
     master: canManageCatalogue,
+    'quick-menu': managesBranch && has('queue:write'),
     dashboard: has('dashboard:read'),
     insights: managesBranch,
     incidents: managesBranch,
@@ -147,7 +151,7 @@ function allowedViews(user: BranchAccess, canManageCatalogue: boolean): View[] {
   };
 
   // Put station-specific work ahead of shared views when there is no deep link.
-  const order: View[] = ['billing', 'kds', 'serving', 'foh', 'floor', 'boh', 'stock-day', 'stock-incident', 'master', 'dashboard', 'incidents', 'insights', 'people', 'setup'];
+  const order: View[] = ['billing', 'kds', 'serving', 'foh', 'floor', 'boh', 'stock-day', 'stock-incident', 'master', 'quick-menu', 'dashboard', 'incidents', 'insights', 'people', 'setup'];
 
   if (managesBranch && access.floor) return ['floor', ...order.filter((view) => view !== 'floor' && access[view])];
 
@@ -440,6 +444,7 @@ function App() {
         {activeView === 'dashboard' && <BohDashboardPanel api={api} token={token} branchIds={[branch.id]} branches={branches.filter((item) => hasPermission(user.branchAccess?.[item.id] ?? user, 'dashboard:read'))} onError={setError} />}
         {activeView === 'people' && <StaffOperationsPanel token={token} branchId={branch.id} onNotice={setNotice} onError={setError} />}
         {activeView === 'master' && <MasterDataPanel token={token} branchId={branch.id} onNotice={setNotice} onError={setError} />}
+        {activeView === 'quick-menu' && <QuickMenuSettingsPanel token={token} branchId={branch.id} />}
         {activeView === 'boh' && <BohInventoryPanel api={api} token={token} branchId={branch.id} timezone={branch.timezone} permissions={access.permissions}
           actorId={user.id} roles={access.roles} onNotice={setNotice} onError={setError} />}
         {activeView === 'setup' && setupFailed && <section className="panel data-panel" role="alert">

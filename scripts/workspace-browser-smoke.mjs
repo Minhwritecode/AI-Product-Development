@@ -141,6 +141,27 @@ try {
   await viewport(1366);
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
 
+  await button('Menu nhanh');
+  await text('Món kiểm thử');
+  await evaluate(`(() => {
+    const select = document.querySelector('[aria-labelledby="quick-settings-edit"] select');
+    select.value = 'smoke_cash_item';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  await text('Tên hiển thị tiếng Anh');
+  await evaluate(`(() => {
+    const form = document.querySelector('.quick-settings-form');
+    form.elements.nameVi.value = 'Gỏi gà';
+    form.elements.nameEn.value = 'Chicken salad';
+    form.elements.prepMin.value = '5';
+    form.elements.prepMax.value = '10';
+    return true;
+  })()`);
+  await button('Lưu menu nhanh');
+  await text('Đã lưu menu nhanh cho Gỏi gà.');
+
+  await button('Cấu hình chi nhánh');
   await button('Xem thành viên');
   await button('Tạo tài khoản');
   await evaluate(`(() => {
@@ -259,11 +280,30 @@ try {
   await cdp('Page.navigate', { url: origin + '/guest?branchId=branch_central' });
   await text('Chưa tải được tình trạng bàn.');
   assert(await evaluate('!document.querySelector(".guest-availability, .guest-form")'));
+  await text('Gỏi gà');
+  assert(await evaluate('!document.body.innerText.includes("Món có thể kịp")'));
   await text('Hỏi nhân viên tại cửa.');
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
   await cdp('Network.setBlockedURLs', { urls: [] });
   await button('Cập nhật lại');
   await text('Đang nhận khách');
+  await text('Tôi có 30 phút');
+  await text('Món có thể kịp');
+  await text('Chuẩn bị 5–10 phút');
+  await button('EN');
+  await text('I have 30 minutes');
+  await text('Table wait');
+  await text('Chicken salad');
+  await text('Prep 5–10 min');
+  await evaluate(`(() => {
+    const select = document.querySelector('.quick-guest-budget select');
+    select.value = '15';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  await text('I have 15 minutes');
+  await text('may take longer than your budget');
+  await button('VI');
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
   await evaluate(`(() => {
     const fetchOriginal = window.fetch;
@@ -299,7 +339,7 @@ try {
   await cdp('Page.navigate', { url: origin + '/guest/table?token=invalid-browser-smoke-qr-token-placeholder' });
   await text('Vui lòng quét lại mã tại bàn hoặc liên hệ nhân viên');
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
-  console.log('Chrome smoke passed: keyboard, workspace bootstrap, account lifecycle, stock opening and closing, incident acknowledgement and source link, offline logout, guest recovery and idempotent queue retry.');
+  console.log('Chrome smoke passed: keyboard, workspace bootstrap, account lifecycle, stock opening and closing, incident acknowledgement and source link, offline logout, bilingual quick menu, guest recovery and idempotent queue retry.');
 } finally {
   socket?.close();
 

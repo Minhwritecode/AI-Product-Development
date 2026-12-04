@@ -106,6 +106,20 @@ export type DashboardReport = { asOf: string; sourceUpdatedAt: string | null; fr
 
 export type FrontDoorStatus = { branchId: string; operatingState: 'OPEN' | 'PAUSED' | 'FULL' | 'CLOSED'; availableTables: number; queueSize: number; queueCapacity: number; estimatedWait: { min: number; max: number; unit: 'MINUTES' }; asOf: string; confidence: 'HIGH' | 'MEDIUM' | 'LOW'; limitations: string[] };
 
+export type QuickMenuSettings = {
+  nameVi: string; nameEn: string; prepMinMinutes: number; prepMaxMinutes: number; enabled: boolean; version: number;
+};
+
+export type GuestQuickMenuItem = Pick<QuickMenuSettings, 'nameVi' | 'nameEn' | 'prepMinMinutes' | 'prepMaxMinutes'> & {
+  menuItemId: string; price: string; currency: string;
+};
+
+export type GuestQuickMenu = { branchId: string; items: GuestQuickMenuItem[]; asOf: string };
+
+export type QuickMenuConfiguration = { branchId: string; items: Array<{
+  menuItemId: string; catalogName: string; published: boolean; soldOut: boolean; settings: QuickMenuSettings | null;
+}> };
+
 export type QueueEntry = { id: string; branchId: string; queueCode: string; accessToken: string; status: 'WAITING' | 'CALLED' | 'SEATED' | 'LEFT' | 'CANCELLED' | 'EXPIRED'; partySize: number; timeBudgetMinutes: number; language: 'vi' | 'en'; nickname?: string; notificationOptIn: boolean; createdAt: string; calledAt?: string; completedAt?: string };
 
 export type Reservation = { id: string; branchId: string; status: 'HELD' | 'CONFIRMED' | 'ARRIVED' | 'CANCELLED' | 'NO_SHOW' | 'EXPIRED'; partySize: number; reservedFor: string; durationMinutes: number; holdUntil?: string; language: 'vi' | 'en'; nickname?: string; createdAt: string; updatedAt: string };
@@ -343,6 +357,13 @@ export function createApiClient(baseUrl: string, onUnauthorized?: (token: string
         { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(body) }, token),
     dashboardSummary: (token: string, branchIds: string[]) => request<DashboardReport>(`/v1/dashboard/summary?branchIds=${encodeURIComponent(branchIds.join(','))}`, {}, token),
     frontDoorStatus: (branchId: string) => request<FrontDoorStatus>(`/v1/guest/front-door/status?branchId=${encodeURIComponent(branchId)}`),
+    guestQuickMenu: (branchId: string) => request<GuestQuickMenu>(`/v1/guest/front-door/quick-menu?branchId=${encodeURIComponent(branchId)}`),
+    quickMenuConfiguration: (token: string, branchId: string) =>
+      request<QuickMenuConfiguration>(`/v1/branches/${encodeURIComponent(branchId)}/quick-menu`, {}, token),
+    saveQuickMenuSettings: (token: string, branchId: string, menuItemId: string, input: QuickMenuSettings, key: string) =>
+      request<QuickMenuSettings>(`/v1/branches/${encodeURIComponent(branchId)}/quick-menu/${encodeURIComponent(menuItemId)}/save`, {
+        method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input)
+      }, token),
     joinQueue: (input: { branchId: string; partySize: number; timeBudgetMinutes: number; language: 'vi' | 'en'; nickname?: string; notificationOptIn?: boolean; contact?: string }, idempotencyKey: string) => request<QueueEntry>('/v1/guest/queues', { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(input) }),
     guestQueue: (queueId: string, accessToken: string) => request<QueueEntry>(`/v1/guest/queues/${encodeURIComponent(queueId)}`, { headers: { 'X-Queue-Access-Token': accessToken } }),
     leaveQueue: (queueId: string, accessToken: string, idempotencyKey: string) => request<QueueEntry>(`/v1/guest/queues/${encodeURIComponent(queueId)}/leave`, { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey, 'X-Queue-Access-Token': accessToken } }),
