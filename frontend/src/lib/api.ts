@@ -102,7 +102,37 @@ export type MasterDataOverview = { ingredients: Ingredient[]; suppliers: { id: s
 
 export type BohWorkspace = { stockLocations?: Array<{ id: string; kind: 'WAREHOUSE' | 'BRANCH'; label: string }>; purchaseOrders: { id: string; branchId: string; supplierId: string; status: string; lines: { id: string; ingredientId: string; orderedQuantity: number; receivedQuantity: number; unit: string }[]; createdAt: string; updatedAt: string }[]; receipts: { id: string; branchId: string; purchaseOrderId: string; status: string; lines: { ingredientId: string; acceptedQuantity: number; damagedQuantity: number; rejectedQuantity: number; unit: string; note?: string }[]; confirmedAt?: string; createdAt: string }[]; stockBalances: { locationId: string; locationLabel: string; locationKind: string; ingredientId: string; quantity: number; unit: string; updatedAt: string; reconciliationRequired?: boolean }[]; stockRequests: { id: string; fromLocationId: string; toLocationId: string; status: string; lines: { ingredientId: string; requestedQuantity: number; approvedQuantity?: number; shippedQuantity?: number; receivedQuantity?: number; unit: string }[]; reason: string; createdAt: string; updatedAt: string }[]; dailyCounts: { id: string; branchId: string; businessDate: string; status: InventoryRecordStatus; lines: { ingredientId: string; openingQuantity: number; receivedQuantity: number; theoreticalSoldQuantity?: number; theoreticalSoldStatus: string; closingQuantity: number; varianceQuantity: number; unit: string }[]; submittedAt?: string; createdAt: string }[]; wastage: { id: string; branchId: string; ingredientId: string; quantity: number; unit: string; reason: string; standardPrice: number; value: number; status: InventoryRecordStatus; note?: string; createdAt: string }[]; ledger: { id: string; locationId: string; ingredientId: string; quantityDelta: number; unit: string; eventType: string; sourceType: string; sourceId: string; createdAt: string }[] };
 
-export type DashboardReport = { asOf: string; sourceUpdatedAt: string | null; freshness: 'FRESH' | 'STALE'; branchIds: string[]; branchSummaries: { branchId: string; lowStockCount: number; openPurchaseOrders: number; pendingStockRequests: number; incompleteTheoryCount: number; sourceCount: number }[]; summary: { stockValue: { value: number; unit: string; sourceCount: number }; lowStockCount: { value: number; unit: string; sourceCount: number }; openPurchaseOrders: { value: number; unit: string; sourceCount: number }; pendingStockRequests: { value: number; unit: string; sourceCount: number }; varianceValue: { value: number; unit: string; sourceCount: number }; wastageValue: { value: number; unit: string; sourceCount: number }; pendingWastage?: { value: number; unit: string; sourceCount: number }; incompleteTheoryCount: { value: number; unit: string; sourceCount: number } }; lowStock: { locationId: string; ingredientId: string; quantity: number; reorderPoint: number; unit: string; status: 'LOW' | 'OUT' }[]; discrepancies: { locationId: string; ingredientId: string; projectedQuantity: number; ledgerQuantity: number; varianceQuantity: number; unit: string; status: 'MATCHED' | 'MISMATCH' }[]; wastageBreakdown: { key: string; value: number; sourceCount: number }[]; audit: { id: string; branchId?: string; actorId?: string; action: string; entityType: string; entityId: string; requestId: string; reason?: string; occurredAt: string }[] };
+export type DashboardStockComparison = {
+  branchId?: string; locationId: string; locationLabel: string; ingredientId: string; ingredientName: string;
+  projectedQuantity: number; ledgerQuantity: number | null; varianceQuantity: number | null;
+  unit: string; status: 'MATCHED' | 'MISMATCH' | 'UNIT_REVIEW';
+};
+
+export type DashboardReport = { asOf: string; sourceUpdatedAt: string | null; freshness: 'FRESH' | 'STALE'; branchIds: string[]; branchSummaries: { branchId: string; lowStockCount: number; openPurchaseOrders: number; pendingStockRequests: number; incompleteTheoryCount: number; sourceCount: number }[]; summary: { stockValue: { value: number; unit: string; sourceCount: number }; lowStockCount: { value: number; unit: string; sourceCount: number }; openPurchaseOrders: { value: number; unit: string; sourceCount: number }; pendingStockRequests: { value: number; unit: string; sourceCount: number }; varianceValue: { value: number; unit: string; sourceCount: number }; wastageValue: { value: number; unit: string; sourceCount: number }; pendingWastage?: { value: number; unit: string; sourceCount: number }; incompleteTheoryCount: { value: number; unit: string; sourceCount: number } }; lowStock: { locationId: string; ingredientId: string; quantity: number; reorderPoint: number; unit: string; status: 'LOW' | 'OUT' }[]; discrepancies: DashboardStockComparison[]; wastageBreakdown: { key: string; value: number; sourceCount: number }[]; audit: { id: string; branchId?: string; actorId?: string; action: string; entityType: string; entityId: string; requestId: string; reason?: string; occurredAt: string }[] };
+
+export type InventoryVarianceCount = {
+  ingredientId: string; ingredient: string; unit: string;
+  status: 'MISMATCH' | 'MATCHED' | 'UNIT_REVIEW' | 'INCOMPLETE_THEORY' | 'INCOMPLETE_MOVEMENTS'; missingTheory: boolean;
+  source: 'STOCK_DAY' | 'DAILY_COUNT'; sourceId: string; sourceStatus: string;
+  opening: string; movement: string | null; usage: string | null; waste: string | null;
+  closing: string; variance: string | null; openedAt: string | null; closedAt: string | null;
+};
+
+type InventoryVarianceScope = { branchId: string; day: string; localDay: string; timezone: string; asOf: string };
+
+export type InventoryVarianceReport = InventoryVarianceScope & { items: InventoryVarianceCount[] };
+
+type InventorySource = { id: string; unit: string; occurredAt: string };
+
+export type InventoryVarianceDetail = InventoryVarianceScope & {
+  ingredientId: string; ingredient: string; location: string | null; from: string; to: string; count: InventoryVarianceCount | null;
+  page: number; hasMore: boolean;
+  receipts: (InventorySource & { purchaseOrderId: string; supplier: string; status: string; accepted: string; damaged: string; rejected: string; note: string | null })[];
+  transfers: (InventorySource & { from: string; to: string; status: string; requested: string; shipped: string | null; received: string | null; reason: string })[];
+  waste: (InventorySource & { status: string; quantity: string; reason: string; note: string | null })[];
+  recipes: (InventorySource & { version: number; dish: string; quantityPerItem: string; portions: string; theoreticalUsage: string })[];
+  movements: (InventorySource & { kind: string; sourceType: string; sourceId: string; location: string; quantity: string })[];
+};
 
 export type FrontDoorStatus = { branchId: string; operatingState: 'OPEN' | 'PAUSED' | 'FULL' | 'CLOSED'; availableTables: number; queueSize: number; queueCapacity: number; estimatedWait: { min: number; max: number; unit: 'MINUTES' }; asOf: string; confidence: 'HIGH' | 'MEDIUM' | 'LOW'; limitations: string[] };
 
@@ -356,6 +386,17 @@ export function createApiClient(baseUrl: string, onUnauthorized?: (token: string
       request<{ id: string }>(`/v1/branches/${encodeURIComponent(branchId)}/stock-day/${action}`,
         { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(body) }, token),
     dashboardSummary: (token: string, branchIds: string[]) => request<DashboardReport>(`/v1/dashboard/summary?branchIds=${encodeURIComponent(branchIds.join(','))}`, {}, token),
+    inventoryVariance: (token: string, branchId: string, day?: string) => request<InventoryVarianceReport>(
+      `/v1/branches/${encodeURIComponent(branchId)}/inventory-variance${day ? `?day=${encodeURIComponent(day)}` : ''}`, {}, token),
+    inventoryVarianceDetail: (token: string, branchId: string, ingredientId: string, options: { day?: string; locationId?: string; page: number }) => {
+      const query = new URLSearchParams({ page: String(options.page) });
+
+      if (options.day) query.set('day', options.day);
+
+      if (options.locationId) query.set('locationId', options.locationId);
+
+      return request<InventoryVarianceDetail>(`/v1/branches/${encodeURIComponent(branchId)}/inventory-variance/${encodeURIComponent(ingredientId)}?${query}`, {}, token);
+    },
     frontDoorStatus: (branchId: string) => request<FrontDoorStatus>(`/v1/guest/front-door/status?branchId=${encodeURIComponent(branchId)}`),
     guestQuickMenu: (branchId: string) => request<GuestQuickMenu>(`/v1/guest/front-door/quick-menu?branchId=${encodeURIComponent(branchId)}`),
     quickMenuConfiguration: (token: string, branchId: string) =>

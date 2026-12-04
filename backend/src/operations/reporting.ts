@@ -3,19 +3,42 @@ import type { BohWorkspace, DashboardBranchSummary, DashboardDiscrepancy, Dashbo
 
 const now = () => new Date().toISOString();
 
+function stockKey(locationId: string, ingredientId: string) {
+  return JSON.stringify([locationId, ingredientId]);
+}
+
 export function buildDashboardReport(workspaces: BohWorkspace[], filters: DashboardFilters, audit: AuditLogRecord[] = []): DashboardReport {
   const branchIds = [...new Set(filters.branchIds)];
   const scoped = workspaces.flatMap((workspace) => workspace.stockBalances.filter((balance) => balance.locationKind === 'BRANCH' && (!balance.branchId || branchIds.includes(balance.branchId))));
-  const ledgers = workspaces.flatMap((workspace) => workspace.ledger.filter((entry) => scoped.some((balance) => balance.locationId === entry.locationId && balance.ingredientId === entry.ingredientId)));
-  const ledgerByKey = new Map<string, number>();
-  ledgers.forEach((entry) => ledgerByKey.set(`${entry.locationId}:${entry.ingredientId}:${entry.unit}`, (ledgerByKey.get(`${entry.locationId}:${entry.ingredientId}:${entry.unit}`) ?? 0) + entry.quantityDelta));
+  const balanceKeys = new Set(scoped.map((balance) => stockKey(balance.locationId, balance.ingredientId)));
+  const ledgerByKey = new Map<string, Map<string, number>>();
+
+  for (const workspace of workspaces) {
+    for (const entry of workspace.ledger) {
+      const key = stockKey(entry.locationId, entry.ingredientId);
+
+      if (!balanceKeys.has(key)) continue;
+
+      const totals = ledgerByKey.get(key) ?? new Map<string, number>();
+      totals.set(entry.unit, (totals.get(entry.unit) ?? 0) + entry.quantityDelta);
+      ledgerByKey.set(key, totals);
+    }
+  }
+
   const lowStock: DashboardLowStock[] = scoped.flatMap((balance) => !balance.reconciliationRequired && balance.quantity <= (balance.reorderPoint ?? 0) ? [{ locationId: balance.locationId, ingredientId: balance.ingredientId, quantity: balance.quantity, reorderPoint: balance.reorderPoint ?? 0, unit: balance.unit, status: balance.quantity <= 0 ? 'OUT' as const : 'LOW' as const }] : []);
 
   const discrepancies: DashboardDiscrepancy[] = scoped.map((balance) => {
-    const ledgerQuantity = ledgerByKey.get(`${balance.locationId}:${balance.ingredientId}:${balance.unit}`) ?? 0;
-    const varianceQuantity = Number((balance.quantity - ledgerQuantity).toFixed(6));
+    const totals = ledgerByKey.get(stockKey(balance.locationId, balance.ingredientId));
+    const unitReview = balance.reconciliationRequired || (totals && [...totals.keys()].some((unit) => unit !== balance.unit));
+    const ledgerQuantity = unitReview ? null : (totals?.get(balance.unit) ?? 0);
+    const varianceQuantity = ledgerQuantity === null ? null : Number((balance.quantity - ledgerQuantity).toFixed(6));
 
-    return { locationId: balance.locationId, ingredientId: balance.ingredientId, projectedQuantity: balance.quantity, ledgerQuantity, varianceQuantity, unit: balance.unit, status: varianceQuantity === 0 && !balance.reconciliationRequired ? 'MATCHED' : 'MISMATCH' };
+    return {
+      branchId: balance.branchId, locationId: balance.locationId, locationLabel: balance.locationLabel,
+      ingredientId: balance.ingredientId, ingredientName: balance.ingredientName ?? balance.ingredientId,
+      projectedQuantity: balance.quantity, ledgerQuantity, varianceQuantity, unit: balance.unit,
+      status: varianceQuantity === null ? 'UNIT_REVIEW' : varianceQuantity === 0 ? 'MATCHED' : 'MISMATCH'
+    };
   });
 
   const allWastage = workspaces.flatMap((workspace) => workspace.wastage);
@@ -74,7 +97,7 @@ export function buildDashboardReport(workspaces: BohWorkspace[], filters: Dashbo
       lowStockCount: { value: lowStock.length, unit: 'COUNT', sourceCount: lowStock.length },
       openPurchaseOrders: { value: workspaces.flatMap((workspace) => workspace.purchaseOrders).filter((order) => ['DRAFT', 'SENT', 'PARTIALLY_RECEIVED'].includes(order.status)).length, unit: 'COUNT', sourceCount: workspaces.flatMap((workspace) => workspace.purchaseOrders).length },
       pendingStockRequests: { value: workspaces.flatMap((workspace) => workspace.stockRequests).filter((request) => ['REQUESTED', 'APPROVED', 'IN_TRANSIT'].includes(request.status)).length, unit: 'COUNT', sourceCount: workspaces.flatMap((workspace) => workspace.stockRequests).length },
-      varianceValue: { value: discrepancies.filter((item) => item.status === 'MISMATCH').reduce((total, item) => total + Math.abs(item.varianceQuantity), 0), unit: 'STOCK_UNITS', sourceCount: discrepancies.length },
+      varianceValue: { value: discrepancies.filter((item) => item.status === 'MISMATCH').length, unit: 'COUNT', sourceCount: discrepancies.filter((item) => item.status !== 'UNIT_REVIEW').length },
       wastageValue: { value: approvedWastage.reduce((total, item) => total + item.value, 0), unit: 'VND', sourceCount: approvedWastage.length },
       pendingWastage: { value: pendingWastage.length, unit: 'COUNT', sourceCount: pendingWastage.length },
       incompleteTheoryCount: { value: incompleteTheoryCount, unit: 'COUNT', sourceCount: incompleteTheoryCount }

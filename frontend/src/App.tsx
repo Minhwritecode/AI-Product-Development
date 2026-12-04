@@ -441,7 +441,7 @@ function App() {
         {activeView === 'stock-day' && <StockDayPanel token={token} branchId={branch.id}
           canWrite={hasPermission(access, 'inventory:count')} onOpenRequest={() => selectView('boh')} />}
         {activeView === 'stock-incident' && <StockIncidentForm token={token} branchId={branch.id} />}
-        {activeView === 'dashboard' && <BohDashboardPanel api={api} token={token} branchIds={[branch.id]} branches={branches.filter((item) => hasPermission(user.branchAccess?.[item.id] ?? user, 'dashboard:read'))} onError={setError} />}
+        {activeView === 'dashboard' && <BohDashboardPanel key={branch.id} api={api} token={token} branchIds={[branch.id]} branches={branches.filter((item) => hasPermission(user.branchAccess?.[item.id] ?? user, 'dashboard:read'))} onError={setError} />}
         {activeView === 'people' && <StaffOperationsPanel token={token} branchId={branch.id} onNotice={setNotice} onError={setError} />}
         {activeView === 'master' && <MasterDataPanel token={token} branchId={branch.id} onNotice={setNotice} onError={setError} />}
         {activeView === 'quick-menu' && <QuickMenuSettingsPanel token={token} branchId={branch.id} />}

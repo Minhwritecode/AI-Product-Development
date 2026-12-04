@@ -142,7 +142,7 @@ try {
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
 
   await button('Menu nhanh');
-  await text('Món kiểm thử');
+  await until('catalog item available in quick menu settings', () => evaluate('Boolean(document.querySelector(\'[aria-labelledby="quick-settings-edit"] option[value="smoke_cash_item"]\'))'));
   await evaluate(`(() => {
     const select = document.querySelector('[aria-labelledby="quick-settings-edit"] select');
     select.value = 'smoke_cash_item';
@@ -259,6 +259,39 @@ try {
   await text('Đã lưu số kiểm.');
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
 
+  await viewport(900);
+  await button('Báo cáo kho');
+  await text('Chênh lệch kiểm kê');
+  await text('1 dòng thiếu định mức');
+  await cdp('Network.setBlockedURLs', { urls: ['*/api/v1/branches/branch_central/inventory-variance/ingredient_chicken*'] });
+  await until('open chicken variance documents', () => evaluate(`(() => {
+    const row = [...document.querySelectorAll('#inventory-variance .variance-counts button')]
+      .find((item) => item.textContent.includes('Ức gà') && item.textContent.includes('Thiếu định mức'));
+    if (!row) return false;
+    row.click();
+    return true;
+  })()`));
+  await text('Chứng từ · Ức gà');
+  assert.equal(await evaluate('document.activeElement.id'), 'variance-documents-title');
+  await text('Thử lại');
+  await cdp('Network.setBlockedURLs', { urls: [] });
+  await button('Thử lại');
+  await text('Hao hụt (1)');
+  await until('open wastage document', () => evaluate(`(() => {
+    const section = [...document.querySelectorAll('.variance-source-group')]
+      .find((item) => item.firstElementChild.textContent.trim() === 'Hao hụt (1)');
+    if (!section?.querySelector('li details')) return false;
+    section.firstElementChild.click();
+    section.querySelector('li summary').click();
+    return true;
+  })()`));
+  await text('Đổ khay trong lúc phục vụ');
+  await text('250 g');
+  await viewport(320);
+  assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
+  await button('Đóng chứng từ');
+  assert.equal(await evaluate('document.activeElement.id'), 'inventory-variance-title');
+
   await cdp('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
   await button('Đăng xuất');
   await text('Không gian làm việc đã khóa');
@@ -339,7 +372,7 @@ try {
   await cdp('Page.navigate', { url: origin + '/guest/table?token=invalid-browser-smoke-qr-token-placeholder' });
   await text('Vui lòng quét lại mã tại bàn hoặc liên hệ nhân viên');
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
-  console.log('Chrome smoke passed: keyboard, workspace bootstrap, account lifecycle, stock opening and closing, incident acknowledgement and source link, offline logout, bilingual quick menu, guest recovery and idempotent queue retry.');
+  console.log('Chrome smoke passed: keyboard, workspace bootstrap, account lifecycle, stock opening and closing, incident acknowledgement, variance document trace and retry, offline logout, bilingual quick menu, guest recovery and idempotent queue retry.');
 } finally {
   socket?.close();
 

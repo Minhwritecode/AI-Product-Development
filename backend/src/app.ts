@@ -13,6 +13,7 @@ import { registerQuickMenuRoutes } from './foh/quick-menu-routes.js';
 import { registerFohRoutes } from './foh/routes.js';
 import type { FohRepository } from './foh/types.js';
 import { createMemoryOperationsRepository } from './operations/memory-repository.js';
+import { registerInventoryVarianceRoutes } from './operations/inventory-variance-routes.js';
 import { registerOperationsRoutes } from './operations/routes.js';
 import type { OperationsRepository } from './operations/types.js';
 import { createMemoryOrderRepository } from './order/memory-repository.js';
@@ -133,6 +134,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
 
   if (options.insightsPool) {
     registerQuickMenuRoutes(app, options.insightsPool, authenticate);
+    registerInventoryVarianceRoutes(app, options.insightsPool, authenticate);
     registerInsightsRoutes(app, options.insightsPool, authenticate);
     registerStockDayRoutes(app, options.insightsPool, authenticate);
     registerDeviceRoutes(app, options.insightsPool, authenticate, options.devicePushEnabled ?? false);
