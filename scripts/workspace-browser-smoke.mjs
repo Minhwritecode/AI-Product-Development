@@ -98,6 +98,10 @@ try {
     await until(label, () => evaluate(`(() => {
       const target = [...document.querySelectorAll('button')].find((item) => !item.disabled && item.textContent.trim() === ${JSON.stringify(label)});
       if (!target) return false;
+      if (target.closest('#workspace-nav') && target.getClientRects().length === 0) {
+        document.querySelector('.mobile-nav-toggle[aria-expanded="false"]')?.click();
+        return false;
+      }
       target.click();
       return true;
     })()`));
@@ -125,16 +129,39 @@ try {
   await cdp('Page.navigate', { url: origin });
   await text('Đăng nhập nhân viên');
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
+  assert(await evaluate('performance.getEntriesByType("resource").every((entry) => !entry.name.includes("service-room-"))'));
   await cdp('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
   await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
   assert.equal(await evaluate('document.activeElement.id'), 'staff-email');
   await logIn('admin@luminex.local');
   await text('Linh Nguyễn');
+  await text('Bàn & vệ sinh');
+  await text('Xếp khách tại chỗ');
+  assert(!requests.has('/api/v1/master-data/overview'));
+  assert(!requests.has('/api/v1/branches/branch_central/menu-availability'));
+  assert(await evaluate(`document.querySelector('.mobile-nav-toggle').getAttribute('aria-expanded') === 'false'`));
 
   await viewport(900);
   assert(requests.has('/api/v1/workspace/context'));
   assert(!requests.has('/api/v1/setup/overview'));
   assert(!requests.has('/api/v1/branches/branch_central/setup'));
+  await until('seat the isolated browser test table', () => evaluate(`(() => {
+    const button = document.querySelector('#table-smoke_browser_table .floor-primary');
+    if (!button || button.disabled) return false;
+    button.click();
+    return true;
+  })()`));
+  await until('catalog loads after a table opens', () => evaluate(`Boolean(document.querySelector('#table-smoke_browser_table option[value="smoke_cash_item"]'))`));
+  await until('open table actions', () => evaluate(`(() => {
+    const summary = document.querySelector('#table-smoke_browser_table .floor-table-actions summary');
+    if (!summary) return false;
+    summary.click();
+    return true;
+  })()`));
+  await button('Tạo link QR bàn');
+  await text('Mở trang khách · T04');
+  const tableUrl = await evaluate('document.querySelector("#table-smoke_browser_table .floor-qr-result a").href');
+
   await button('Cấu hình chi nhánh');
   await text('Thêm khu vực');
   assert(requests.has('/api/v1/branches/branch_central/setup'));
@@ -323,6 +350,8 @@ try {
   await text('Tôi có 30 phút');
   await text('Món có thể kịp');
   await text('Chuẩn bị 5–10 phút');
+  assert(await evaluate(`performance.getEntriesByType('resource').every(({ name }) =>
+    !['/assets/App-', 'service-room-', 'fonts.googleapis.com', 'fonts.gstatic.com'].some((part) => name.includes(part)))`));
   await button('EN');
   await text('I have 30 minutes');
   await text('Table wait');
@@ -354,13 +383,24 @@ try {
     };
     return true;
   })()`);
-  await button('Vào hàng chờ→');
+  await button('Vào hàng chờ');
   await text('Chưa xác nhận được lượt chờ.');
-  await button('Vào hàng chờ→');
+  await button('Vào hàng chờ');
   await text('MÃ HÀNG CHỜ');
   assert(await evaluate('guestJoinKeys.length === 2 && Boolean(guestJoinKeys[0]) && guestJoinKeys[0] === guestJoinKeys[1]'));
   const readsBeforePoll = await evaluate('guestQueueReads');
-  await evaluate('pollGuestQueue(); true');
+  await evaluate(`(() => {
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    pollGuestQueue();
+    return true;
+  })()`);
+  await setTimeout(250);
+  assert.equal(await evaluate('guestQueueReads'), readsBeforePoll);
+  await evaluate(`(() => {
+    delete document.hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+    return true;
+  })()`);
   await until('poll reads the active queue entry', () => evaluate('guestQueueReads > ' + readsBeforePoll));
   await button('Rời hàng chờ');
   await text('Bạn đã rời hàng chờ.');
@@ -369,10 +409,14 @@ try {
   assert(await evaluate('sessionStorage.getItem("luminex.guest.queue.branch_central") === null && guestQueueReads === ' + readsAfterLeave));
   await cdp('Page.reload');
   await text('Đang nhận khách');
+  await cdp('Page.navigate', { url: tableUrl });
+  await text('Bàn T04');
+  await text('Món kiểm thử');
+  assert.equal(await evaluate('location.search'), '');
   await cdp('Page.navigate', { url: origin + '/guest/table?token=invalid-browser-smoke-qr-token-placeholder' });
   await text('Vui lòng quét lại mã tại bàn hoặc liên hệ nhân viên');
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
-  console.log('Chrome smoke passed: keyboard, workspace bootstrap, account lifecycle, stock opening and closing, incident acknowledgement, variance document trace and retry, offline logout, bilingual quick menu, guest recovery and idempotent queue retry.');
+  console.log('Chrome smoke passed: keyboard, mobile navigation, independent QR and workspace assets, floor bootstrap, account lifecycle, stock evidence, offline logout, bilingual quick menu, hidden-tab refresh and idempotent queue retry.');
 } finally {
   socket?.close();
 

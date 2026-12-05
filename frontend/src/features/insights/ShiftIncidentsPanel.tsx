@@ -1,3 +1,4 @@
+import { observeLiveRefresh } from '../../lib/live-refresh';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ShiftIncident, ShiftIncidents } from '../../lib/api';
 import type { StockDayItem } from '../stock-day/types';
@@ -81,9 +82,9 @@ export function ShiftIncidentsPanel({ token, branchId, timezone, canAcknowledge,
 
   useEffect(() => {
     void load();
-    const interval = window.setInterval(() => { if (!document.hidden) void load(); }, 20000);
+    const stop = observeLiveRefresh(load, 20000);
 
-    return () => { window.clearInterval(interval); generation.current += 1; };
+    return () => { stop(); generation.current += 1; };
   }, [load]);
 
   async function acknowledge(row: ShiftIncident) {

@@ -1,3 +1,4 @@
+import { observeLiveRefresh } from '../../lib/live-refresh';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { createApiClient, StationCode, StationCommand, StationCommandDetails, StationTicket, TicketStatus } from '../../lib/api';
@@ -138,9 +139,9 @@ function StationBoard({ api, token, branchId, station }: Props & { station: Stat
 
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 10000);
+    const stop = observeLiveRefresh(refresh, 10000);
 
-    return () => { window.clearInterval(timer); revision.current += 1; };
+    return () => { stop(); revision.current += 1; };
   }, [refresh]);
 
   useEffect(() => {

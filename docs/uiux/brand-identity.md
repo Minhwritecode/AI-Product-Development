@@ -38,4 +38,12 @@ Biểu tượng Luminex lấy cảm hứng từ chữ cái **L** tinh giản, k�
 - **Vector Favicon:** `frontend/public/favicon.svg` (Hiển thị sắc nét trên browser tab, bookmark)
 - **App Icon Mark:** `frontend/public/luminex-mark.svg` (Ứng dụng mobile, PWA, touch icon)
 - **Full Horizontal Logo:** `frontend/public/luminex-logo.svg` (Sidebar, Navbar, Reports, In ấn hóa đơn)
-- **React Component:** `<LuminexLogo variant="mark" | "horizontal" | "lockup" size={...} />` trong `frontend/src/components/LuminexLogo.tsx`
+- **React Component:** `<LuminexLogo size={...} />` trong `frontend/src/components/LuminexLogo.tsx` dùng cùng một biểu tượng tĩnh trên màn nhân viên và QR.
+
+## 4. Nhận diện trên giao diện
+
+- **QR tại cửa và tại bàn.** Nền giấy `#f2eee3`, nút xanh đậm `#265443`. Ưu tiên tình trạng bàn, khoảng chờ và thao tác chính. Mã hàng chờ trình bày như phiếu tại quầy, với mã lớn và trạng thái bằng chữ. Chân trang giữ hướng dẫn gặp nhân viên.
+- **Không gian nhân viên.** Nền `#171e1a`, bề mặt `#212b25` và viền hổ phách trên mục điều hướng đang mở. Chi nhánh và vai trò nằm ở đầu màn hình. Trên điện thoại, nhóm chức năng mở theo yêu cầu để dành chỗ cho nội dung làm việc.
+- **Chữ.** Bricolage Grotesque có dấu tiếng Việt. Một tệp WOFF2 được phục vụ từ chính ứng dụng. Chữ số có độ rộng cố định ở mã hàng chờ, thời gian và giá. [Dự án phông chữ](https://ateliertriay.github.io/bricolage/) · [Giấy phép OFL](../../frontend/src/assets/bricolage-grotesque-OFL.txt)
+- **Ảnh.** Màn đăng nhập rộng dùng một ảnh không gian nhà hàng của Elist Nguyen, nén WebP và lưu trong ứng dụng. Màn điện thoại và QR không tải ảnh này. [Ảnh gốc](https://unsplash.com/photos/rustic-wooden-tables-and-chairs-in-dimly-lit-restaurant-aluYkRo28fk) · [Giấy phép Unsplash](https://unsplash.com/license)
+- **Chuyển động.** Nút phản hồi ngắn khi nhấn. Trạng thái bếp, bàn và kho cập nhật bằng chữ, không cần hiệu ứng nền. Cài đặt giảm chuyển động của thiết bị được áp dụng cho điều hướng và thao tác.

@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { GuestTableStatus } from './GuestTableStatus';
 import { ApiRequestError, type createApiClient, type GuestTableMenu } from '../../lib/api';
+import { api as guestApi } from '../../lib/client';
+import { observeLiveRefresh } from '../../lib/live-refresh';
+import { GuestFooter, GuestHeader, type GuestLanguage } from './GuestChrome';
+import { formatMenuPrice } from './menu-price';
 
 type Props = { api: ReturnType<typeof createApiClient>; token: string };
 
@@ -33,30 +37,33 @@ const copy = {
   }
 };
 
-export function GuestTableMenu(props: Props) {
-  return <GuestTableMenuSession key={props.token} {...props} />;
+export function GuestTableMenu({ token, api = guestApi }: { token: string; api?: Props['api'] }) {
+  return <GuestTableMenuSession key={token} token={token} api={api} />;
 }
 
 function GuestTableMenuSession({ api, token }: Props) {
-  const [language, setLanguage] = useState<'vi' | 'en'>('vi');
+  const [language, setLanguage] = useState<GuestLanguage>('vi');
   const [menu, setMenu] = useState<GuestTableMenu | null>(null);
   const [selected, setSelected] = useState<Record<string, { quantity: number; note: string }>>({});
   const [confirmed, setConfirmed] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(token));
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState(false);
   const [error, setError] = useState<'changed' | 'submitError' | null>(null);
-  const [menuError, setMenuError] = useState<'invalid' | 'menuError' | null>(null);
+  const [menuError, setMenuError] = useState<'invalid' | 'menuError' | null>(token ? null : 'invalid');
   const [refresh, setRefresh] = useState(0);
   const submitReplay = useRef<{ fingerprint: string; key: string } | null>(null);
   const text = copy[language];
 
   useEffect(() => {
+    if (!token) return;
+
     let active = true;
     let inFlight = false;
+    let expired = false;
 
     async function loadMenu() {
-      if (inFlight || document.visibilityState === 'hidden') return;
+      if (inFlight || expired) return;
       inFlight = true;
 
       try {
@@ -66,7 +73,8 @@ function GuestTableMenuSession({ api, token }: Props) {
         setMenu(next);
         setMenuError(null);
         setSelected((current) => {
-          const nextSelected = Object.entries(current).filter(([id]) => next.items.some((item) => item.id === id && item.available));
+          const available = new Set(next.items.filter((item) => item.available).map((item) => item.id));
+          const nextSelected = Object.entries(current).filter(([id]) => available.has(id));
 
           return Object.keys(current).length === nextSelected.length ? current : Object.fromEntries(nextSelected);
         });
@@ -74,7 +82,11 @@ function GuestTableMenuSession({ api, token }: Props) {
         if (active) {
           const invalid = caught instanceof ApiRequestError && caught.status === 401;
 
-          if (invalid) setMenu(null);
+          if (invalid) {
+            expired = true;
+            setMenu(null);
+          }
+
           setMenuError(invalid ? 'invalid' : 'menuError');
         }
       } finally {
@@ -85,13 +97,11 @@ function GuestTableMenuSession({ api, token }: Props) {
     }
 
     void loadMenu();
-    const timer = window.setInterval(() => void loadMenu(), 10000);
-    document.addEventListener('visibilitychange', loadMenu);
+    const stop = observeLiveRefresh(loadMenu, 10000);
 
     return () => {
       active = false;
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', loadMenu);
+      stop();
     };
   }, [api, token, refresh]);
 
@@ -130,14 +140,10 @@ function GuestTableMenuSession({ api, token }: Props) {
   }
 
   return <main className="guest-page" lang={language}><section className="guest-card guest-menu-card" aria-labelledby="table-menu-title">
-    <header className="guest-header"><span className="guest-brand">LUMINEX</span>
-      <button className="button button-secondary" type="button" onClick={() => setLanguage(language === 'vi' ? 'en' : 'vi')}>
-        {language === 'vi' ? 'English' : 'Tiếng Việt'}
-      </button>
-    </header>
-    {loading ? <p className="guest-loading" role="status">{text.loading}</p> : menuError && !menu ? <div className="guest-error-box">
-      <p id="table-menu-title" className="guest-error" role="alert">{text[menuError]}</p>
-      <button className="button button-secondary" onClick={() => setRefresh((value) => value + 1)}>{text.refresh}</button>
+    <GuestHeader language={language} onLanguage={setLanguage} />
+    {loading ? <p className="guest-loading" id="table-menu-title" role="status">{text.loading}</p> : menuError && !menu ? <div className="guest-error-box">
+      <h1 id="table-menu-title">{text.title}</h1><p className="guest-error" role="alert">{text[menuError]}</p>
+      {menuError !== 'invalid' && <button className="button button-primary" onClick={() => setRefresh((value) => value + 1)}>{text.refresh}</button>}
     </div> : menu && <>
       <h1 id="table-menu-title">{text.table} {menu.tableLabel}</h1>
       <GuestTableStatus api={api} token={token} language={language} />
@@ -149,7 +155,7 @@ function GuestTableMenuSession({ api, token }: Props) {
       <div className="table-menu-list">{menu.items.map((item) => <article key={item.id} className="table-menu-item">
         <label><input type="checkbox" disabled={!item.available} checked={item.available && Boolean(selected[item.id])} onChange={(event) => toggleItem(item.id, event.target.checked)} />
           <span><strong>{item.name}</strong><small>{item.description || (item.stationCode === 'KITCHEN' ? text.kitchen : text.bar)}{item.allergenCodes.length ? ` · ${text.allergens}: ${item.allergenCodes.join(', ')}` : ''}</small></span>
-          <b>{item.available ? new Intl.NumberFormat(language, { style: 'currency', currency: item.currency, maximumFractionDigits: 0 }).format(item.price) : text.soldOut}</b>
+          <b>{item.available ? formatMenuPrice(item.price, item.currency, language) : text.soldOut}</b>
         </label>
         {item.available && selected[item.id] && <div className="table-menu-controls">
           <label>{text.quantity}<input type="number" min="1" max="20" value={selected[item.id].quantity} onChange={(event) => setSelected((current) => ({ ...current, [item.id]: { ...current[item.id], quantity: Math.max(1, Number(event.target.value)) } }))} /></label>
@@ -158,7 +164,7 @@ function GuestTableMenuSession({ api, token }: Props) {
       </article>)}</div>
       {error && <p className="guest-error" role="alert">{text[error]}</p>}{notice && <p className="guest-note" role="status">{text.received}</p>}
       <button className="guest-primary" disabled={!confirmed || !items.length || submitting || Boolean(menuError)} onClick={() => void submit()}>{submitting ? text.sending : `${text.send} (${items.length})`}</button>
-      <p className="guest-footer-note">{text.help}</p>
     </>}
+    <GuestFooter>{text.help}</GuestFooter>
   </section></main>;
 }

@@ -1,3 +1,4 @@
+import { observeLiveRefresh } from '../../lib/live-refresh';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/client';
 import { incidentLabels, type IncidentCategory, type StockDayCommand, type StockDayItem, type StockDayReport } from './types';
@@ -248,9 +249,8 @@ export function StockDayPanel({ token, branchId, canWrite, onOpenRequest }: Prop
 
   useEffect(() => {
     if (stage !== 'live' || editor) return;
-    const timer = window.setInterval(() => { void load(true); }, 30000);
 
-    return () => window.clearInterval(timer);
+    return observeLiveRefresh(() => load(true), 30000);
   }, [stage, load, editor]);
 
   const currentReport = report?.branchId === branchId && (!date || date === report.businessDate) ? report : null;

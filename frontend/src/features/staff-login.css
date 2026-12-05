@@ -1,0 +1,48 @@
+.auth-page {
+  display: grid;
+  align-items: center;
+  min-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  padding-block: 1.5rem;
+  padding-inline: max(1.25rem, env(safe-area-inset-left)) max(1.25rem, env(safe-area-inset-right));
+  background: var(--bg);
+}
+.auth-card { width: min(100%, 26rem); justify-self: center; }
+.auth-card .luminex-logo { margin-bottom: clamp(1.5rem, 5vh, 3.5rem); }
+.auth-card h1 { margin: 0 0 .5rem; font-size: clamp(2rem, 5vw, 3.05rem); font-weight: 730; letter-spacing: -.045em; line-height: 1.06; text-wrap: balance; }
+.auth-intro { margin-bottom: 1.5rem; color: var(--muted); }
+.login-form { display: grid; gap: .5rem; }
+.login-form > input { margin-bottom: .625rem; }
+.login-form input { min-height: 3.125rem; }
+.auth-password-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem 0; }
+.auth-password-field label { grid-column: 1 / -1; }
+.auth-password-field input { grid-area: 2 / 1 / 3 / -1; padding-inline-end: 4.5rem; }
+.auth-password-toggle {
+  grid-area: 2 / 2 / 3 / 3;
+  align-self: center;
+  min-width: 54px;
+  min-height: 44px;
+  margin-inline-end: .25rem;
+  border: 0;
+  border-radius: 5px;
+  color: var(--teal);
+  background: transparent;
+  font-weight: 680;
+}
+.auth-password-toggle:hover { background: var(--panel-2); }
+.login-form .button-primary { margin-top: .75rem; min-height: 3.125rem; }
+.auth-feedback { border-inline-start: 3px solid var(--teal); padding: .5rem .75rem; color: var(--teal); }
+.auth-help { margin-top: 1.75rem; padding-top: 1rem; border-top: 1px solid var(--line); color: var(--muted); }
+.login-room { display: none; }
+.auth-card .button-row { display: flex; gap: .75rem; flex-wrap: wrap; }
+
+@media (min-width: 900px) {
+  .login-page { grid-template-columns: minmax(400px, .92fr) minmax(0, 1.08fr); gap: 2rem; padding: 1rem; }
+  .login-page .auth-card { padding: 1rem; }
+  .login-room {
+    display: block;
+    align-self: stretch;
+    min-height: 38rem;
+    border-radius: 4px;
+    background: #382b20 url('../assets/service-room.webp') center 55% / cover no-repeat;
+  }
+}

@@ -212,7 +212,7 @@ export function BohInventoryPanel({ api, token, branchId, timezone, permissions,
       {tab === 'procurement' && (
         <div className="workspace-grid">
           <section className="panel data-panel">
-            <span className="micro-label">NEW COMMAND</span>
+
             <h2>Tạo purchase order</h2>
             <p className="section-lede">PO nháp không làm tăng stock; chỉ receipt accepted mới ghi ledger.</p>
             {can('po:write') && <form className="master-form compact-form" onSubmit={createPurchaseOrder}>
@@ -225,7 +225,7 @@ export function BohInventoryPanel({ api, token, branchId, timezone, permissions,
           </section>
 
           <section className="panel data-panel">
-            <span className="micro-label">TRACEABLE RECEIVING</span>
+
             <h2>Goods receipt</h2>
             <p className="section-lede">Confirm atomic, có discrepancy line và retry-safe ledger.</p>
             {can('receipt:confirm') && <form className="master-form compact-form" onSubmit={confirmReceipt}>
@@ -259,14 +259,14 @@ export function BohInventoryPanel({ api, token, branchId, timezone, permissions,
       {tab === 'stock' && (
         <div className="workspace-grid">
           <section className="panel data-panel">
-            <span className="micro-label">BRANCH CONTROL</span>
+
             <h2>Tồn kho theo location</h2>
             <p className="section-lede">Warehouse xuất hàng sau approval; branch chỉ nhận stock khi accept transfer.</p>
             <div className="table-wrap"><table className="data-table"><thead><tr><th>Location</th><th>Ingredient</th><th>Quantity</th><th>Freshness</th></tr></thead><tbody>{data.stockBalances.map((balance) => <tr key={`${balance.locationId}:${balance.ingredientId}`}><td><strong>{balance.locationLabel}</strong><small>{balance.locationKind}</small></td><td>{master.ingredients.find((item) => item.id === balance.ingredientId)?.name ?? balance.ingredientId}</td><td><strong>{balance.quantity} {balance.unit}</strong>{balance.reconciliationRequired && <small>Cần đối soát đơn vị</small>}</td><td>{new Date(balance.updatedAt).toLocaleString('vi-VN')}</td></tr>)}</tbody></table></div>
           </section>
 
           <section className="panel data-panel">
-            <span className="micro-label">STOCK REQUEST</span>
+
             <h2>Yêu cầu chuyển kho</h2>
             <p className="section-lede">Requested → Approved → In transit → Closed; approval không phải received.</p>
             {can('stock-request:submit') && <form className="master-form" onSubmit={createStockRequest}>
@@ -306,7 +306,7 @@ export function BohInventoryPanel({ api, token, branchId, timezone, permissions,
             <StockAdjustmentsPanel api={api} token={token} branchId={branchId} actorId={actorId} roles={roles}
               ledger={data.ledger} locations={data.stockLocations ?? []} ingredients={master.ingredients} reloadInventory={load} />}
           <section className="panel data-panel">
-            <span className="micro-label">DAILY COUNT</span>
+
             <h2>Kiểm kê cuối ngày</h2>
             <p className="section-lede">Theoretical sold thiếu sẽ hiện rõ là incomplete, không bị trình bày thành 0.</p>
             {can('inventory:count') && <form className="master-form compact-form" onSubmit={createCount}>
@@ -329,7 +329,7 @@ export function BohInventoryPanel({ api, token, branchId, timezone, permissions,
           </section>
 
           <section className="panel data-panel">
-            <span className="micro-label">WASTAGE TRACE</span>
+
             <h2>Ghi nhận hao hụt</h2>
             <p className="section-lede">Quantity, reason, standard price snapshot và value bắt buộc trước khi submit.</p>
             {can('inventory:count') && <form className="master-form compact-form" onSubmit={createWastage}>

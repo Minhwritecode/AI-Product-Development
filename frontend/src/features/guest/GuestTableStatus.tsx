@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { observeLiveRefresh } from '../../lib/live-refresh';
 import type { createApiClient, GuestRoundStatus, GuestServiceStatus } from '../../lib/api';
 
 const copy = {
@@ -27,9 +28,10 @@ export function GuestTableStatus({ api, token, language }: { api: ReturnType<typ
   useEffect(() => {
     let current = true;
     let pending = false;
+    let invalid = false;
 
     async function load() {
-      if (pending || document.visibilityState === 'hidden') return;
+      if (pending || invalid) return;
       pending = true;
 
       try {
@@ -39,6 +41,7 @@ export function GuestTableStatus({ api, token, language }: { api: ReturnType<typ
       } catch (error) {
         if (current) {
           if (error instanceof Error && error.name === 'GuestQrUnavailable') {
+            invalid = true;
             setValue(null);
             setState('invalid');
           } else {
@@ -51,9 +54,9 @@ export function GuestTableStatus({ api, token, language }: { api: ReturnType<typ
     }
 
     void load();
-    const timer = window.setInterval(() => void load(), 15000);
+    const stop = observeLiveRefresh(load, 15000);
 
-    return () => { current = false; window.clearInterval(timer); };
+    return () => { current = false; stop(); };
   }, [api, token, refresh]);
 
   return <section className="guest-service-status" aria-labelledby="guest-service-title" lang={language}>

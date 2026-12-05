@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FrontDoorStatus, GuestQuickMenu, GuestQuickMenuItem } from '../../lib/api';
+import { observeLiveRefresh } from '../../lib/live-refresh';
+import type { GuestLanguage } from './GuestChrome';
+import { formatMenuPrice } from './menu-price';
 import './quick-menu-preview.css';
 
-type Language = 'vi' | 'en';
-
-export function minuteRange(min: number, max: number, language: Language) {
+export function minuteRange(min: number, max: number, language: GuestLanguage) {
   return `${min === max ? min : `${min}–${max}`} ${language === 'vi' ? 'phút' : 'min'}`;
 }
 
-function MenuItems({ items, language }: { items: GuestQuickMenuItem[]; language: Language }) {
+function MenuItems({ items, language }: { items: GuestQuickMenuItem[]; language: GuestLanguage }) {
   const isVi = language === 'vi';
 
   return <ul className="quick-guest-items">
@@ -16,13 +17,13 @@ function MenuItems({ items, language }: { items: GuestQuickMenuItem[]; language:
       <div><strong>{isVi ? item.nameVi : item.nameEn}</strong>
         <span>{isVi ? 'Chuẩn bị' : 'Prep'} {minuteRange(item.prepMinMinutes, item.prepMaxMinutes, language)}</span>
       </div>
-      <span>{new Intl.NumberFormat(isVi ? 'vi-VN' : 'en-US', { style: 'currency', currency: item.currency }).format(Number(item.price))}</span>
+      <span>{formatMenuPrice(item.price, item.currency, language)}</span>
     </li>)}
   </ul>;
 }
 
 export function QuickMenuPreview({ branchId, getMenu, language, budget, wait, canSuggest }: {
-  branchId: string; getMenu: (branchId: string) => Promise<GuestQuickMenu>; language: Language;
+  branchId: string; getMenu: (branchId: string) => Promise<GuestQuickMenu>; language: GuestLanguage;
   budget: number; wait: FrontDoorStatus['estimatedWait'] | null; canSuggest: boolean;
 }) {
   const [menu, setMenu] = useState<GuestQuickMenu>();
@@ -31,10 +32,10 @@ export function QuickMenuPreview({ branchId, getMenu, language, budget, wait, ca
   const request = useRef(0);
   const isVi = language === 'vi';
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (showProgress = false) => {
     const sequence = ++request.current;
 
-    setLoading(true);
+    if (showProgress) setLoading(true);
 
     try {
       const data = await getMenu(branchId);
@@ -50,10 +51,10 @@ export function QuickMenuPreview({ branchId, getMenu, language, budget, wait, ca
   }, [branchId, getMenu]);
 
   useEffect(() => {
-    void load();
-    const interval = window.setInterval(() => { if (!document.hidden) void load(); }, 15000);
+    void load(true);
+    const stop = observeLiveRefresh(load, 15000);
 
-    return () => { request.current += 1; window.clearInterval(interval); };
+    return () => { request.current += 1; stop(); };
   }, [load]);
 
   const items = menu?.items ?? [];
@@ -62,11 +63,10 @@ export function QuickMenuPreview({ branchId, getMenu, language, budget, wait, ca
 
   return <section className="quick-guest-menu" aria-labelledby="quick-guest-title" lang={language}>
     <h2 id="quick-guest-title">{isVi ? `Tôi có ${budget} phút` : `I have ${budget} minutes`}</h2>
-    <p>{isVi ? 'Chờ bàn' : 'Table wait'} · <strong>{wait ? minuteRange(wait.min, wait.max, language) : isVi ? 'Chưa có ước tính' : 'Estimate unavailable'}</strong></p>
     {!menu && loading && !failed && <p role="status">{isVi ? 'Đang tải món nhanh…' : 'Loading quick dishes…'}</p>}
     {failed && <div className="quick-guest-retry">
       <p role="status">{isVi ? 'Chưa cập nhật được menu nhanh. Hãy hỏi nhân viên về món còn bán.' : 'The quick menu could not be updated. Ask staff which dishes are available.'}</p>
-      <button type="button" className="guest-text-button" onClick={() => void load()} disabled={loading}>{isVi ? 'Tải lại menu' : 'Retry menu'}</button>
+      <button type="button" className="guest-text-button" onClick={() => void load(true)} disabled={loading}>{isVi ? 'Tải lại menu' : 'Retry menu'}</button>
     </div>}
     {menu && !items.length && !failed && <p>{isVi ? 'Hiện chưa có món nhanh. Vui lòng hỏi nhân viên.' : 'No quick dishes are listed right now. Please ask the staff.'}</p>}
     {items.length > 0 && <>

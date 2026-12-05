@@ -1,10 +1,12 @@
-import { DevicePushSettings } from './mobile/DevicePushSettings';
-import { Component, type FormEvent, lazy, type ReactNode, Suspense, useEffect, useMemo, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { type FormEvent, lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { LuminexLogo } from './components/LuminexLogo';
+import { WorkspaceLoadBoundary } from './components/WorkspaceLoadBoundary';
 import { ApiRequestError, type Area, type Branch, type BranchAccess, type RestaurantTable, type SessionUser, type WorkspaceBranch } from './lib/api';
 
 import { StaffLogin } from './features/StaffLogin';
 import { api, sessionRejectedEvent } from './lib/client';
+import './workspace.css';
 
 const InsightsPanel = lazy(() => import('./features/insights/InsightsPanel').then((module) => ({ default: module.InsightsPanel })));
 
@@ -36,46 +38,41 @@ const QuickMenuSettingsPanel = lazy(() => import('./features/foh/QuickMenuSettin
 
 const StationKdsPanel = lazy(() => import('./features/kds/StationKdsPanel').then((module) => ({ default: module.StationKdsPanel })));
 
-const GuestFrontDoor = lazy(() => import('./features/guest/GuestFrontDoor').then((module) => ({ default: module.GuestFrontDoor })));
-
-const GuestTableMenu = lazy(() => import('./features/guest/GuestTableMenu').then((module) => ({ default: module.GuestTableMenu })));
+const DevicePushSettings = lazy(() => import('./mobile/DevicePushSettings').then(({ DevicePushSettings }) => ({ default: DevicePushSettings })));
 
 const sessionStorageKey = 'luminex.session';
 
 const navigation = [
   { label: 'Phục vụ', items: [
-    { id: 'foh', label: 'Đặt bàn và hàng chờ', icon: 'layers' },
-    { id: 'floor', label: 'Bàn và vệ sinh', icon: 'grid' },
-    { id: 'kds', label: 'Bếp và quầy bar', icon: 'box' },
-    { id: 'serving', label: 'Phục vụ món', icon: 'check' },
-    { id: 'stock-incident', label: 'Báo sự cố kho', icon: null },
-    { id: 'billing', label: 'Thu ngân', icon: 'box' }
+    { id: 'foh', label: 'Đặt bàn và hàng chờ' },
+    { id: 'floor', label: 'Bàn và vệ sinh' },
+    { id: 'kds', label: 'Bếp và quầy bar' },
+    { id: 'serving', label: 'Phục vụ món' },
+    { id: 'stock-incident', label: 'Báo sự cố kho' },
+    { id: 'billing', label: 'Thu ngân' }
   ] },
   { label: 'Kho và dữ liệu', items: [
-    { id: 'boh', label: 'Kho và mua hàng', icon: 'box' },
-    { id: 'stock-day', label: 'Tồn kho trong ngày', icon: null },
-    { id: 'master', label: 'Danh mục và thực đơn', icon: 'layers' },
-    { id: 'quick-menu', label: 'Menu nhanh', icon: null },
-    { id: 'dashboard', label: 'Báo cáo kho', icon: 'chart' },
-    { id: 'insights', label: 'Báo cáo vận hành', icon: 'chart' }
+    { id: 'boh', label: 'Kho và mua hàng' },
+    { id: 'stock-day', label: 'Tồn kho trong ngày' },
+    { id: 'master', label: 'Danh mục và thực đơn' },
+    { id: 'quick-menu', label: 'Menu nhanh' },
+    { id: 'dashboard', label: 'Báo cáo kho' },
+    { id: 'insights', label: 'Báo cáo vận hành' }
   ] },
   { label: 'Quản trị', items: [
-    { id: 'incidents', label: 'Sự cố trong ca', icon: null },
-    { id: 'setup', label: 'Cấu hình chi nhánh', icon: 'grid' },
-    { id: 'people', label: 'Nhân sự và ca làm', icon: 'layers' }
+    { id: 'incidents', label: 'Sự cố trong ca' },
+    { id: 'setup', label: 'Cấu hình chi nhánh' },
+    { id: 'people', label: 'Nhân sự và ca làm' }
   ] }
 ] as const;
 
 type View = typeof navigation[number]['items'][number]['id'];
 
-function Icon({ name }: { name: 'grid' | 'layers' | 'box' | 'chart' | 'plus' | 'logout' | 'arrow' | 'check' | 'alert' }) {
+const navigationItems = navigation.flatMap((group) => [...group.items]);
+
+function Icon({ name }: { name: 'plus' | 'arrow' | 'check' | 'alert' }) {
   const paths = {
-    grid: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>,
-    layers: <><path d="m12 3 9 5-9 5-9-5 9-5Z" /><path d="m3 12 9 5 9-5M3 16l9 5 9-5" /></>,
-    box: <><path d="m4 7 8-4 8 4v10l-8 4-8-4V7Z" /><path d="m4 7 8 4 8-4M12 11v10" /></>,
-    chart: <><path d="M4 19V5M4 19h17" /><path d="m7 15 4-4 3 2 5-7" /></>,
     plus: <><path d="M12 5v14M5 12h14" /></>,
-    logout: <><path d="M10 17l5-5-5-5M15 12H3" /><path d="M14 5h4a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-4" /></>,
     arrow: <><path d="M5 12h14M13 6l6 6-6 6" /></>,
     check: <path d="m5 12 4 4L19 6" />,
     alert: <><path d="M12 3 2.5 20h19L12 3Z" /><path d="M12 9v5M12 17h.01" /></>
@@ -93,11 +90,14 @@ function AreaCard({ area, onAddTable }: { area: Area; onAddTable?: (area: Area) 
 function Sidebar({ view, onView, onLogout, allowed }: {
   view: View | undefined; onView: (view: View) => void; onLogout: () => void; allowed: View[];
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const current = navigationItems.find((item) => item.id === view);
+
   return <aside className="sidebar">
-    <div className="sidebar-top"><LuminexLogo size={32} variant="lockup" className="brand-lockup" />
-      <button className="button button-secondary sidebar-sign-out" onClick={onLogout}><Icon name="logout" />Đăng xuất</button>
-    </div>
-    <nav className="side-nav" aria-label="Điều hướng chính">
+    <div className="sidebar-top"><LuminexLogo size={34} /></div>
+    {allowed.length > 1 && <button type="button" className="mobile-nav-toggle" aria-controls="workspace-nav" aria-expanded={expanded}
+      onClick={() => setExpanded((value) => !value)}><strong>{current?.label}</strong><span>{expanded ? 'Đóng menu' : 'Đổi màn hình'}</span></button>}
+    <nav id="workspace-nav" className="side-nav" aria-label="Điều hướng chính" data-expanded={expanded}>
       {navigation.map((group) => {
         const items = group.items.filter((item) => allowed.includes(item.id));
 
@@ -105,13 +105,14 @@ function Sidebar({ view, onView, onLogout, allowed }: {
 
         return <div className="nav-group" key={group.label}>
           <p>{group.label}</p>
-          {items.map((item) => <button key={item.id} className={`nav-item ${view === item.id ? 'active' : ''}`}
-            aria-current={view === item.id ? 'page' : undefined} onClick={() => onView(item.id)}>
-            {item.icon && <Icon name={item.icon} />}{item.label}
+          {items.map((item) => <button key={item.id} className="nav-item"
+            aria-current={view === item.id ? 'page' : undefined} onClick={() => { setExpanded(false); onView(item.id); }}>
+            {item.label}
           </button>)}
         </div>;
       })}
     </nav>
+    <div className="sidebar-footer"><button className="sidebar-sign-out" onClick={onLogout}>Đăng xuất</button></div>
   </aside>;
 }
 
@@ -174,7 +175,7 @@ function readSavedSession(): { token: string; signingOut?: boolean } | null {
 
 function SessionScreen({ title, detail, children }: { title: string; detail: string; children?: React.ReactNode }) {
   return <main className="auth-page"><section className="auth-card" aria-labelledby="session-title">
-    <LuminexLogo size={40} variant="horizontal" />
+    <LuminexLogo size={40} />
     <h1 id="session-title">{title}</h1>
     <p className="auth-intro" role="status">{detail}</p>
     {children}
@@ -190,23 +191,6 @@ function SetupModal({ modal, onClose, onCreateArea, onCreateTable }: { modal: { 
 
   return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><button className="modal-close" onClick={onClose} aria-label="Đóng">×</button><h2 id="modal-title">{isArea ? 'Thêm khu vực mới' : `Thêm bàn vào ${modal.area?.name}`}</h2><p>{isArea ? 'Ví dụ: Main floor, Rooftop hoặc Private room.' : 'Gán bàn vào floor area để FOH quản lý readiness.'}</p><form onSubmit={submit}>{isArea ? <label>Tên khu vực<input autoFocus value={name} onChange={(event) => setName(event.target.value)} required minLength={2} placeholder="Main floor" /></label> : <><label>Nhãn bàn<input autoFocus value={name} onChange={(event) => setName(event.target.value)} required placeholder="T04" /></label><label>Sức chứa<input type="number" min="1" max="30" value={capacity} onChange={(event) => setCapacity(Number(event.target.value))} required /></label></>}{error && <p className="form-error" role="alert"><Icon name="alert" />{error}</p>}<div className="modal-actions"><button type="button" className="button button-secondary" onClick={onClose}>Hủy</button><button className="button button-primary" disabled={submitting}>{submitting ? 'Đang lưu…' : 'Lưu cấu hình'}<Icon name="arrow" /></button></div></form></section></div>; }
 
-class WorkspaceLoadBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
-
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-
-  render() {
-    if (this.state.failed) return <section className="panel data-panel" role="alert">
-      <p>Chưa tải được màn hình. Kiểm tra kết nối rồi tải lại.</p>
-      <button className="button button-primary" onClick={() => window.location.reload()}>Tải lại trang</button>
-    </section>;
-
-    return <Suspense fallback={<p className="loading-screen" role="status">Đang tải màn hình…</p>}>{this.props.children}</Suspense>;
-  }
-}
-
 function App() {
   const [saved, setSaved] = useState(readSavedSession);
   const [restoreRetry, setRestoreRetry] = useState(0);
@@ -219,7 +203,7 @@ function App() {
   const [setupFailed, setSetupFailed] = useState(false);
   const [setupRetry, setSetupRetry] = useState(0);
   const [selectedBranchId, setSelectedBranchId] = useState(() => new URLSearchParams(window.location.search).get('branchId') ?? '');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(saved && !saved.signingOut));
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [modal, setModal] = useState<{ type: 'area' | 'table'; area?: Area } | null>(null);
@@ -227,12 +211,10 @@ function App() {
   const [view, setView] = useState<View | undefined>(() => {
     const requested = new URLSearchParams(window.location.search).get('view');
 
-    return navigation.flatMap((group) => [...group.items]).find((item) => item.id === requested)?.id;
+    return navigationItems.find((item) => item.id === requested)?.id;
   });
 
   useEffect(() => {
-    if (window.location.pathname.startsWith('/guest')) return;
-
     function rejectSession(event: Event) {
       if (!(event instanceof CustomEvent) || readSavedSession()?.token !== event.detail) return;
       localStorage.removeItem(sessionStorageKey);
@@ -257,7 +239,6 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (window.location.pathname.startsWith('/guest')) return;
     setUser(null);
     setBranches([]);
     setError('');
@@ -364,21 +345,6 @@ function App() {
 
   async function createTable(area: Area, label: string, capacity: number) { if (!token) return; await api.createTable(token, area.id, { label, capacity }); setSetupRetry((count) => count + 1); setModal(null); setNotice(`Đã thêm bàn ${label} vào ${area.name}.`); }
 
-  if (window.location.pathname.startsWith('/guest/table')) {
-    const query = new URLSearchParams(window.location.search);
-    const tableToken = query.get('token') ?? sessionStorage.getItem('luminex.table-token') ?? '';
-
-    if (query.has('token')) { sessionStorage.setItem('luminex.table-token', tableToken); window.history.replaceState({}, '', '/guest/table'); }
-
-    return tableToken ? <WorkspaceLoadBoundary><GuestTableMenu api={api} token={tableToken} /></WorkspaceLoadBoundary> : <main className="guest-page"><section className="guest-card"><p className="guest-error">Mã QR bàn không hợp lệ.</p></section></main>;
-  }
-
-  if (window.location.pathname.startsWith('/guest')) {
-    const branchId = new URLSearchParams(window.location.search).get('branchId') ?? 'branch_central';
-
-    return <WorkspaceLoadBoundary><GuestFrontDoor key={branchId} api={api} branchId={branchId} /></WorkspaceLoadBoundary>;
-  }
-
   if (saved?.signingOut) return <SessionScreen title="Đăng xuất"
     detail={logoutPending ? 'Đang thu hồi phiên…' : 'Không gian làm việc đã khóa. Kết nối mạng để hoàn tất thu hồi phiên.'}>
     <button className="button button-primary" disabled={logoutPending} onClick={() => void logout()}>
@@ -408,27 +374,29 @@ function App() {
     setView(next);
     setError('');
     setNotice('');
+    document.getElementById('workspace')?.focus();
   }
 
   return <div className="app-shell">
     <a className="skip-link" href="#workspace">Đến nội dung chính</a>
     <Sidebar view={activeView} onView={selectView} onLogout={() => void logout()} allowed={allowed} />
-    <main id="workspace" className="main-content">
+    <main id="workspace" tabIndex={-1} className="main-content">
       <header className="topbar">
         <div className="workspace-identity">
           <strong className="workspace-name">{user.displayName}</strong>
           <span>{access.roles.map((role) => roleLabels.get(role) ?? role).join(' · ')}</span>
         </div>
-        <label className="branch-select"><span>Chi nhánh</span><select aria-label="Chi nhánh" value={branch.id} onChange={(event) => {
+        {branches.length > 1 ? <label className="branch-select"><span>Chi nhánh</span><select value={branch.id} onChange={(event) => {
           setSelectedBranchId(event.target.value); setError(''); setNotice(''); setModal(null);
         }}>{branches.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+          : <div className="branch-select"><span>Chi nhánh</span><strong>{branch.name}</strong></div>}
       </header>
       {notice && <div className="notice" role="status"><Icon name="check" />{notice}<button onClick={() => setNotice('')} aria-label="Đóng thông báo">×</button></div>}
       {error && <div className="notice notice-error" role="alert"><Icon name="alert" />{error}<button onClick={() => setError('')} aria-label="Đóng lỗi">×</button></div>}
       <div key={branch.id}>
         {!activeView && <p role="status">Bạn chưa có quyền thao tác tại chi nhánh này. Chọn chi nhánh khác hoặc liên hệ quản lý.</p>}
-        {access.roles.some((role) => role === 'SERVER' || role === 'MANAGER') &&
-          <DevicePushSettings api={api} auth={token} branchId={branch.id} />}
+        {Capacitor.isNativePlatform() && access.roles.some((role) => role === 'SERVER' || role === 'MANAGER') &&
+          <Suspense fallback={null}><DevicePushSettings api={api} auth={token} branchId={branch.id} /></Suspense>}
         <WorkspaceLoadBoundary key={activeView}>
         {activeView === 'foh' && <FohQueuePanel api={api} token={token} branchId={branch.id} timezone={branch.timezone} onError={setError} />}
         {activeView === 'floor' && <FloorPanel api={api} token={token} branchId={branch.id} canManageQr={access.roles.some((role) => role === 'OWNER' || role === 'ADMIN')} />}
