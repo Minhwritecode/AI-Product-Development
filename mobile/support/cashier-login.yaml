@@ -1,24 +1,8 @@
 appId: vn.luminex.operations
 ---
 - assertVisible: Đăng nhập nhân viên
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - tapOn:
-          id: .*staff-email
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - tapOn: ^Email công việc$
+- tapOn: ^Email công việc$
 - inputText: native-cashier@luminex.local
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - tapOn:
-          id: .*staff-password
 - runFlow:
     when:
       platform: iOS
@@ -27,7 +11,7 @@ appId: vn.luminex.operations
       - tapOn:
           text: ^Done$
           optional: true
-      - tapOn: ^Mật khẩu$
+- tapOn: ^Mật khẩu$
 - inputText: native-qa-cashier
 - runFlow:
     when:

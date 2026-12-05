@@ -15,7 +15,11 @@ name: Guest sees stale status offline and can retry
 - tapOn: Cập nhật lại
 - assertVisible: Dữ liệu có thể đã cũ
 - setAirplaneMode: disabled
+- extendedWaitUntil:
+    notVisible: Mất kết nối.*
+    timeout: 15000
 - tapOn: Cập nhật lại
 - extendedWaitUntil:
-    visible: Trạng thái mới nhất
+    visible: ^Cập nhật lúc.*
     timeout: 15000
+- assertNotVisible: Dữ liệu có thể đã cũ
