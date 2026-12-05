@@ -21,13 +21,38 @@ plutil -replace NSAppTransportSecurity -xml \
 xcrun simctl install "$device" "$app"
 curl --fail --silent --show-error --max-time 5 http://127.0.0.1:15080/ready > /dev/null
 evidence="$directory/mobile-qa/maestro"
-if "$directory/maestro/bin/maestro" --device "$device" test --format junit --output "$directory/mobile-qa/junit.xml" \
-  --debug-output "$evidence" --test-output-dir "$evidence" \
-  -e PILOT_TABLE_TOKEN="$(cat "$directory/mobile-qa/table-token")" \
-  -e MOBILE_QA_CASHIER_ID="$(cat "$directory/mobile-qa/cashier-id")" mobile/maestro; then
-  exit 0
-fi
+cashier_id="$(cat "$directory/mobile-qa/cashier-id")"
+table_token="$(cat "$directory/mobile-qa/table-token")"
+result=0
+maestro=("$directory/maestro/bin/maestro" --device "$device" test --no-reinstall-driver --format junit)
+
+# Authorize the simulator to open this URL scheme before testing a real QR.
+# The consent dialog can consume the first launch on a freshly installed app.
+xcrun simctl openurl "$device" 'luminex://open/'
+"${maestro[@]}" --output "$directory/mobile-qa/junit-link-consent.xml" \
+  --debug-output "$evidence/link-consent" --test-output-dir "$evidence/link-consent" mobile/support/confirm-ios-link.yaml
+xcrun simctl terminate "$device" vn.luminex.operations > /dev/null 2>&1 || true
+
+run_flow() {
+  local name="$1" link="$2" flow="$3"
+  # Send the URL through iOS itself. Maestro accepts the first-launch prompt
+  # by its label when the simulator presents one.
+  if ! xcrun simctl openurl "$device" "$link" ||
+     ! "${maestro[@]}" --output "$directory/mobile-qa/junit-$name.xml" \
+        --debug-output "$evidence/$name" --test-output-dir "$evidence/$name" \
+        -e PILOT_TABLE_TOKEN="$table_token" \
+        -e MOBILE_QA_CASHIER_ID="$cashier_id" "$flow"; then
+    result=1
+  fi
+}
+
+run_flow table "luminex://open/guest/table?token=$table_token" mobile/maestro/guest-table.yaml
+run_flow invalid-table 'luminex://open/guest/table?token=invalid-mobile-qa-token-placeholder' mobile/support/invalid-table-qr.yaml
+run_flow queue 'luminex://open/guest?branchId=branch_central' mobile/maestro/guest-queue.yaml
+run_flow staff 'luminex://open/staff/inventory' mobile/maestro/staff-session.yaml
 
 # Keep request timings and error codes without writing headers, bodies or SQL to CI logs.
-jq -Rrc -f scripts/mobile-qa-request-log.jq "$directory/mobile-qa/backend.log" || true
-exit 1
+if [[ $result != 0 ]]; then
+  jq -Rrc -f scripts/mobile-qa-request-log.jq "$directory/mobile-qa/backend.log" || true
+fi
+exit "$result"

@@ -1,3 +1,4 @@
+import { observeLiveRefresh } from '../../lib/live-refresh';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { createApiClient, FohRequest, QueueEntry, Reservation } from '../../lib/api';
@@ -138,9 +139,9 @@ function ReservationPanel({ token, branchId, timezone, api, onError }: Props) {
 
   useEffect(() => {
     void load();
-    const interval = window.setInterval(() => void load(), 12000);
+    const stop = observeLiveRefresh(load, 12000);
 
-    return () => { latestLoad.current++; window.clearInterval(interval); };
+    return () => { latestLoad.current++; stop(); };
   }, [branchId, token, date]);
 
   async function command(id: string, action: 'confirm' | 'arrive' | 'no-show') {
@@ -275,9 +276,9 @@ function GuestRequestPanel({ token, branchId, api, onError }: Omit<Props, 'timez
     setRequests([]);
     setStatus('loading');
     void load();
-    const timer = window.setInterval(() => void load(), 12000);
+    const stop = observeLiveRefresh(load, 12000);
 
-    return () => { latestLoad.current++; window.clearInterval(timer); };
+    return () => { latestLoad.current++; stop(); };
   }, [token, branchId]);
 
   useEffect(() => {
@@ -368,9 +369,9 @@ export function FohQueuePanel({ token, branchId, timezone, api, onError }: Props
     setStale(false);
     setUpdatedAt(null);
     void load();
-    const interval = window.setInterval(() => void load(), 12000);
+    const stop = observeLiveRefresh(load, 12000);
 
-    return () => { latestLoad.current++; window.clearInterval(interval); };
+    return () => { latestLoad.current++; stop(); };
   }, [branchId, token]);
 
   async function command(id: string, action: 'call' | 'seat' | 'cancel', reason?: string) {

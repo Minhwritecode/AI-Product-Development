@@ -1,6 +1,9 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import type { FrontDoorStatus, GuestQuickMenu, QueueEntry } from '../../lib/api';
-import { QuickMenuPreview } from './QuickMenuPreview';
+import { api as guestApi } from '../../lib/client';
+import { observeLiveRefresh } from '../../lib/live-refresh';
+import { GuestFooter, GuestHeader, type GuestLanguage } from './GuestChrome';
+import { minuteRange, QuickMenuPreview } from './QuickMenuPreview';
 
 type GuestApi = {
   frontDoorStatus: (branchId: string) => Promise<FrontDoorStatus>;
@@ -10,7 +13,7 @@ type GuestApi = {
   leaveQueue: (queueId: string, accessToken: string, idempotencyKey: string) => Promise<QueueEntry>;
 };
 
-type Props = { api: GuestApi; branchId: string };
+type Props = { api?: GuestApi; branchId: string };
 
 const savedQueueKey = (branchId: string) => `luminex.guest.queue.${branchId}`;
 
@@ -33,11 +36,11 @@ function readQueue(branchId: string): QueueEntry | null {
   }
 }
 
-const operatingStateCopy: Record<FrontDoorStatus['operatingState'], { vi: string; en: string; icon: string }> = {
-  OPEN: { vi: 'Đang nhận khách', en: 'Accepting guests', icon: '✓' },
-  PAUSED: { vi: 'Tạm dừng nhận khách', en: 'Temporarily paused', icon: 'Ⅱ' },
-  FULL: { vi: 'Đã đủ chỗ chờ', en: 'Queue is full', icon: '!' },
-  CLOSED: { vi: 'Ngoài giờ phục vụ', en: 'Currently closed', icon: '×' }
+const operatingStateCopy: Record<FrontDoorStatus['operatingState'], Record<GuestLanguage, string>> = {
+  OPEN: { vi: 'Đang nhận khách', en: 'Accepting guests' },
+  PAUSED: { vi: 'Tạm dừng nhận khách', en: 'Temporarily paused' },
+  FULL: { vi: 'Đã đủ chỗ chờ', en: 'Queue is full' },
+  CLOSED: { vi: 'Ngoài giờ phục vụ', en: 'Currently closed' }
 };
 
 const confidenceCopy = {
@@ -55,22 +58,16 @@ const queueStatusCopy: Record<QueueEntry['status'], { vi: string; en: string }> 
   EXPIRED: { vi: 'Đã hết hạn', en: 'Expired' }
 };
 
-function StatusMark({ state, label }: { state: FrontDoorStatus['operatingState']; label: string }) {
-  const copy = operatingStateCopy[state];
-
-  return <span className={`status-mark status-mark-${state.toLowerCase()}`} title={label} aria-label={label}>{copy.icon}</span>;
-}
-
 function GuestQueueResult({ entry, isVi, submitting, onLeave, onRefresh, stale, lastUpdatedAt, error }: { entry: QueueEntry; isVi: boolean; submitting: boolean; onLeave: () => void; onRefresh: () => void; stale: boolean; lastUpdatedAt: string | null; error: string }) {
   const copy = queueStatusCopy[entry.status];
   const called = entry.status === 'CALLED';
 
-  return <section className="guest-result" aria-live="polite">
-    <span id="guest-title" className="micro-label">{isVi ? 'MÃ HÀNG CHỜ' : 'QUEUE CODE'}</span>
+  return <section className="guest-result" aria-labelledby="guest-title">
+    <h1 id="guest-title" className="guest-receipt-title">{isVi ? 'MÃ HÀNG CHỜ' : 'QUEUE CODE'}</h1>
     <strong className="queue-code">{entry.queueCode}</strong>
     <p>{called ? (isVi ? 'Đến lượt bạn. Vui lòng gặp Host.' : 'Your table is ready. Please see the Host.') : entry.status === 'LEFT' ? (isVi ? 'Bạn đã rời hàng chờ.' : 'You left the queue.') : (isVi ? 'Đã ghi nhận. Giữ màn hình này để theo dõi.' : 'You are in line. Keep this screen to follow your status.')}</p>
-    <div className="guest-status-card">
-      <span className={`status-badge status-${entry.status.toLowerCase()}`}><span aria-hidden="true">{called ? '●' : '○'}</span>{isVi ? copy.vi : copy.en}</span>
+    <div className="guest-status-card" aria-live="polite">
+      <span className={`status-badge status-${entry.status.toLowerCase()}`}>{isVi ? copy.vi : copy.en}</span>
       <span>{entry.partySize} {isVi ? 'khách' : 'guests'} · {entry.timeBudgetMinutes} {isVi ? 'phút chờ tối đa' : 'min wait budget'}</span>
     </div>
     <div className="guest-refresh-meta" role="status">
@@ -85,8 +82,8 @@ function GuestQueueResult({ entry, isVi, submitting, onLeave, onRefresh, stale, 
   </section>;
 }
 
-export function GuestFrontDoor({ api, branchId }: Props) {
-  const [language, setLanguage] = useState<'vi' | 'en'>('vi');
+export function GuestFrontDoor({ api = guestApi, branchId }: Props) {
+  const [language, setLanguage] = useState<GuestLanguage>('vi');
   const [partySize, setPartySize] = useState(2);
   const [timeBudgetMinutes, setTimeBudgetMinutes] = useState(30);
   const [nickname, setNickname] = useState('');
@@ -141,9 +138,8 @@ export function GuestFrontDoor({ api, branchId }: Props) {
 
   useEffect(() => {
     void refresh();
-    const interval = window.setInterval(() => void refresh(), 15000);
 
-    return () => window.clearInterval(interval);
+    return observeLiveRefresh(refresh, 15000);
   }, [branchId]);
 
   async function submit(event: FormEvent) {
@@ -199,35 +195,59 @@ export function GuestFrontDoor({ api, branchId }: Props) {
   const stateCopy = status ? operatingStateCopy[status.operatingState] : null;
   const hasWaitEstimate = !stale && (status?.operatingState === 'OPEN' || status?.operatingState === 'FULL');
 
-  return <main className="guest-page" lang={language}><div className="guest-orb" aria-hidden="true" /><section className="guest-card guest-front-door" aria-labelledby="guest-title">
-    <header className="guest-header"><span className="guest-brand">LUMINEX</span><div className="language-toggle" role="group" aria-label={isVi ? 'Ngôn ngữ' : 'Language'}><button aria-pressed={isVi} className={isVi ? 'active' : ''} onClick={() => setLanguage('vi')}>VI</button><button aria-pressed={!isVi} className={!isVi ? 'active' : ''} onClick={() => setLanguage('en')}>EN</button></div></header>
-    {entry ? <GuestQueueResult entry={entry} isVi={isVi} submitting={submitting} onLeave={() => void leave()} onRefresh={() => void refresh()} stale={stale} lastUpdatedAt={lastUpdatedAt} error={error} /> : <>
-      <h1 id="guest-title">{isVi ? 'Tình trạng bàn' : 'Table availability'}</h1>
-      {loading ? <div className="guest-loading" role="status"><span className="spinner" />{isVi ? 'Đang kiểm tra bàn…' : 'Checking tables…'}</div> : status && stateCopy ? <>
-        <div className={`guest-availability state-${status.operatingState.toLowerCase()}`} aria-live="polite"><div><StatusMark state={status.operatingState} label={isVi ? stateCopy.vi : stateCopy.en} />{isVi ? stateCopy.vi : stateCopy.en}</div><strong>{status.availableTables}</strong><span>{isVi ? 'bàn sẵn sàng' : 'tables ready'} · {new Date(status.asOf).toLocaleTimeString(isVi ? 'vi-VN' : 'en-US', { hour: '2-digit', minute: '2-digit' })}</span></div>
-        {status.operatingState === 'OPEN' && !stale && <p className="guest-note">{isVi ? 'Độ tin cậy của ước tính chờ bàn' : 'Table-wait estimate confidence'} {confidenceCopy[status.confidence][language]}. {isVi ? 'Nhân viên sẽ xác nhận khi có bàn.' : 'The host will confirm when a table is ready.'}</p>}
-        <div className="guest-refresh-meta" role="status"><span className={stale ? 'freshness-stale' : 'freshness-fresh'}>{stale ? (isVi ? 'Dữ liệu có thể đã cũ' : 'Data may be stale') : (isVi ? 'Trạng thái mới nhất' : 'Latest status')}</span><button className="guest-text-button" onClick={() => void refresh()}>{isVi ? 'Cập nhật lại' : 'Retry'}</button></div>
-      </> : <>
-        <p className="guest-copy" role="status">{isVi ? 'Chưa tải được tình trạng bàn.' : 'Table availability is unavailable.'}</p>
-        <button className="guest-primary" onClick={() => void refresh()}>{isVi ? 'Cập nhật lại' : 'Retry'}</button>
-      </>}
-      <label className="quick-guest-budget">{isVi ? 'Bạn có bao nhiêu thời gian?' : 'How much time do you have?'}
-        <select value={timeBudgetMinutes} onChange={(event) => setTimeBudgetMinutes(Number(event.target.value))}>
-          {[15, 30, 45, 60, 90].map((minutes) => <option key={minutes} value={minutes}>{minutes} {isVi ? 'phút' : 'min'}</option>)}
-        </select>
-      </label>
-      <QuickMenuPreview key={branchId} branchId={branchId} getMenu={api.guestQuickMenu} language={language} budget={timeBudgetMinutes}
-        wait={hasWaitEstimate ? status.estimatedWait : null} canSuggest={!stale && !closed} />
-      {!loading && status && <form className="guest-form" onSubmit={submit}>
-          <label>{isVi ? 'Số khách' : 'Party size'}<input type="number" min="1" max="20" required value={partySize} aria-invalid={partySize < 1 || partySize > 20} onChange={(event) => setPartySize(Number(event.target.value))} /></label>
-          {!stale && status.operatingState === 'OPEN' && status.estimatedWait.max > timeBudgetMinutes && <p className="field-help">{isVi ? 'Bạn có thể phải chờ bàn lâu hơn thời gian đã chọn.' : 'The table wait may exceed the time you have.'}</p>}
-          <label>{isVi ? 'Tên gọi (không bắt buộc)' : 'Name (optional)'}<input value={nickname} onChange={(event) => setNickname(event.target.value)} maxLength={60} placeholder={isVi ? 'Ví dụ: Minh' : 'e.g. Alex'} /></label>
-          <label className="guest-checkbox"><input type="checkbox" checked={notificationOptIn} onChange={(event) => setNotificationOptIn(event.target.checked)} />{isVi ? 'Nhận thông báo khi đến lượt (tùy chọn)' : 'Notify me when it is my turn (optional)'}</label>
-          {notificationOptIn && <label>{isVi ? 'Số điện thoại hoặc email' : 'Phone number or email'}<input required value={contact} onChange={(event) => setContact(event.target.value)} maxLength={160} placeholder={isVi ? 'Nhập để nhận thông báo' : 'Only needed for notifications'} /><small className="field-help">{isVi ? 'Chỉ dùng cho queue này; không cần tạo tài khoản.' : 'Used only for this queue; no account required.'}</small></label>}
-          {error && <p className="guest-error" role="alert">{error}</p>}
-          <button className="guest-primary" disabled={submitting || closed || stale}>{submitting ? (isVi ? 'Đang ghi nhận…' : 'Joining…') : closed ? (isVi ? 'Hiện chưa nhận khách' : 'Not accepting guests') : (isVi ? 'Vào hàng chờ' : 'Join the queue')}<span aria-hidden="true">→</span></button>
-        </form>}
-    </>}
-    <p className="guest-note">{isVi ? 'Cần hỗ trợ? Hỏi nhân viên tại cửa.' : 'Need help? Ask a staff member at the entrance.'}</p>
-  </section></main>;
+  return <main className="guest-page" lang={language}>
+    <section className={`guest-card guest-front-door${entry ? ' guest-ticket' : ''}`} aria-labelledby="guest-title">
+      <GuestHeader language={language} onLanguage={setLanguage} />
+      {entry ? <GuestQueueResult entry={entry} isVi={isVi} submitting={submitting} onLeave={() => void leave()} onRefresh={() => void refresh()} stale={stale} lastUpdatedAt={lastUpdatedAt} error={error} /> :
+        <div className="guest-front-layout">
+          <div className="guest-visit">
+            <h1 id="guest-title">{isVi ? 'Tình trạng bàn' : 'Table availability'}</h1>
+            {loading ? <p className="guest-loading" role="status"><span className="spinner" />{isVi ? 'Đang kiểm tra bàn…' : 'Checking tables…'}</p> : status && stateCopy ? <>
+              <div className={`guest-availability state-${status.operatingState.toLowerCase()}`}>
+                <p className="guest-state" role="status">{stateCopy[language]}</p>
+                <dl className="guest-indicators">
+                  <div><dt>{isVi ? 'Bàn sẵn sàng' : 'Tables ready'}</dt><dd>{status.availableTables}</dd></div>
+                  <div><dt>{isVi ? 'Chờ bàn' : 'Table wait'}</dt><dd>{hasWaitEstimate ? minuteRange(status.estimatedWait.min, status.estimatedWait.max, language) : '—'}</dd></div>
+                </dl>
+              </div>
+              <div className="guest-refresh-meta">
+                <span role="status">{stale ? (isVi ? 'Dữ liệu có thể đã cũ' : 'Data may be stale') : <>
+                  {isVi ? 'Cập nhật lúc' : 'Updated at'} <time dateTime={status.asOf}>{new Date(status.asOf).toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit' })}</time>
+                </>}</span>
+                <button type="button" className="guest-text-button" onClick={() => void refresh()}>{isVi ? 'Cập nhật lại' : 'Retry'}</button>
+              </div>
+              {hasWaitEstimate && <details className="guest-estimate">
+                <summary>{isVi ? 'Về thời gian chờ' : 'About the wait estimate'}</summary>
+                <p>{isVi ? 'Độ tin cậy' : 'Confidence'} {confidenceCopy[status.confidence][language]}. {isVi ? 'Nhân viên sẽ xác nhận khi có bàn.' : 'The host will confirm when a table is ready.'}</p>
+              </details>}
+            </> : <div className="guest-error-box">
+              <p className="guest-error" role="status">{isVi ? 'Chưa tải được tình trạng bàn.' : 'Table availability is unavailable.'}</p>
+              <button className="guest-primary" onClick={() => void refresh()}>{isVi ? 'Cập nhật lại' : 'Retry'}</button>
+            </div>}
+            <div className="guest-form-grid">
+              {!loading && status && <label>{isVi ? 'Số khách' : 'Party size'}<input form="guest-join-queue" type="number" min="1" max="20" required value={partySize} aria-invalid={partySize < 1 || partySize > 20} onChange={(event) => setPartySize(Number(event.target.value))} /></label>}
+              <label className="quick-guest-budget">{isVi ? 'Quỹ thời gian' : 'Time available'}
+                <select value={timeBudgetMinutes} onChange={(event) => setTimeBudgetMinutes(Number(event.target.value))}>
+                  {[15, 30, 45, 60, 90].map((minutes) => <option key={minutes} value={minutes}>{minutes} {isVi ? 'phút' : 'min'}</option>)}
+                </select>
+              </label>
+            </div>
+            {!loading && status && <form id="guest-join-queue" className="guest-form" onSubmit={submit}>
+              {!stale && status.operatingState === 'OPEN' && status.estimatedWait.max > timeBudgetMinutes && <p className="field-help">{isVi ? 'Bạn có thể phải chờ bàn lâu hơn thời gian đã chọn.' : 'The table wait may exceed the time you have.'}</p>}
+              <details className="guest-options"><summary>{isVi ? 'Thêm tên hoặc thông báo' : 'Add name or notifications'}</summary>
+                <label>{isVi ? 'Tên gọi (không bắt buộc)' : 'Name (optional)'}<input autoComplete="nickname" value={nickname} onChange={(event) => setNickname(event.target.value)} maxLength={60} /></label>
+                <label className="guest-checkbox"><input type="checkbox" checked={notificationOptIn} onChange={(event) => setNotificationOptIn(event.target.checked)} />{isVi ? 'Nhận thông báo khi đến lượt' : 'Notify me when it is my turn'}</label>
+              </details>
+              {notificationOptIn && <label>{isVi ? 'Số điện thoại hoặc email' : 'Phone number or email'}<input required value={contact} onChange={(event) => setContact(event.target.value)} maxLength={160} /><small className="field-help">{isVi ? 'Chỉ dùng để thông báo lượt này.' : 'Only used to notify you for this visit.'}</small></label>}
+              {error && <p className="guest-error" role="alert">{error}</p>}
+              <button className="guest-primary" disabled={submitting || closed || stale}>{submitting ? (isVi ? 'Đang ghi nhận…' : 'Joining…') : closed ? (isVi ? 'Hiện chưa nhận khách' : 'Not accepting guests') : (isVi ? 'Vào hàng chờ' : 'Join the queue')}</button>
+            </form>}
+            <a className="guest-menu-link" href="#quick-guest-title">{isVi ? 'Xem món nhanh' : 'See quick dishes'}</a>
+          </div>
+          <QuickMenuPreview key={branchId} branchId={branchId} getMenu={api.guestQuickMenu} language={language} budget={timeBudgetMinutes}
+            wait={hasWaitEstimate ? status.estimatedWait : null} canSuggest={!stale && !closed} />
+        </div>}
+      <GuestFooter>{isVi ? 'Cần hỗ trợ? Hỏi nhân viên tại cửa.' : 'Need help? Ask a staff member at the entrance.'}</GuestFooter>
+    </section>
+  </main>;
 }

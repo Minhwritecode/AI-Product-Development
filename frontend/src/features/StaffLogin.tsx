@@ -2,6 +2,7 @@ import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { LuminexLogo } from '../components/LuminexLogo';
 import { ApiRequestError } from '../lib/api';
 import { api } from '../lib/client';
+import './staff-login.css';
 
 function loginError(status?: number): string {
   if (status === 401) return 'Email hoặc mật khẩu chưa đúng.';
@@ -25,6 +26,9 @@ export function StaffLogin({ message, onLogin }: { message: string; onLogin: (to
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+
+    if (loading) return;
+
     const fields = new FormData(event.currentTarget);
     setLoading(true);
     setError('');
@@ -39,30 +43,31 @@ export function StaffLogin({ message, onLogin }: { message: string; onLogin: (to
     }
   }
 
-  return <main className="auth-page">
+  return <main className="auth-page login-page">
     <section className="auth-card" aria-labelledby="login-title">
-      <LuminexLogo size={40} variant="horizontal" />
+      <LuminexLogo size={42} />
       <h1 id="login-title">Đăng nhập nhân viên</h1>
-      <p className="auth-intro">Dùng tài khoản do quản lý cấp để mở không gian làm việc ở chi nhánh của bạn.</p>
+      <p className="auth-intro">Sử dụng tài khoản do quản lý chi nhánh cấp.</p>
       {message && <p className="auth-feedback" role="status">{message}</p>}
       <form onSubmit={submit} className="login-form" aria-busy={loading}>
         <label htmlFor="staff-email">Email công việc</label>
         <input id="staff-email" name="email" type="email" autoComplete="username" inputMode="email"
           autoCapitalize="none" spellCheck={false} required />
-        <div className="auth-password-label">
+        <div className="auth-password-field">
           <label htmlFor="staff-password">Mật khẩu</label>
-          <button type="button" className="auth-password-toggle" onClick={() => setPasswordVisible(!passwordVisible)}>
-            {passwordVisible ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+          <input id="staff-password" name="password" type={passwordVisible ? 'text' : 'password'}
+            autoComplete="current-password" required />
+          <button type="button" className="auth-password-toggle" aria-controls="staff-password" onClick={() => setPasswordVisible(!passwordVisible)}>
+            {passwordVisible ? 'Ẩn' : 'Hiện'}<span className="visually-hidden"> mật khẩu</span>
           </button>
         </div>
-        <input id="staff-password" name="password" type={passwordVisible ? 'text' : 'password'}
-          autoComplete="current-password" required />
         {error && <p className="form-error" role="alert" ref={errorRef} tabIndex={-1}>{error}</p>}
         <button className="button button-primary button-wide" disabled={loading}>
           {loading ? 'Đang xác thực…' : 'Đăng nhập'}
         </button>
       </form>
-      <p className="auth-help">Cần hỗ trợ tài khoản? Liên hệ quản lý chi nhánh.</p>
+      <footer className="auth-help">Quên mật khẩu hoặc thiếu quyền? Liên hệ quản lý chi nhánh.</footer>
     </section>
+    <div className="login-room" aria-hidden="true" />
   </main>;
 }

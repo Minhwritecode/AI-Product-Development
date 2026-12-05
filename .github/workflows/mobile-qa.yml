@@ -70,12 +70,12 @@ jobs:
         shell: bash
         run: |
           log="$RUNNER_TEMP/gradle-android.log"
-          if ./gradlew :app:assembleDebug --console=plain 2>&1 | tee "$log"; then
+          if ./gradlew --no-daemon :app:assembleDebug --console=plain 2>&1 | tee "$log"; then
             exit 0
           fi
           grep -Fq 'Received status code 429' "$log"
           sleep 20
-          ./gradlew :app:assembleDebug --console=plain
+          ./gradlew --no-daemon :app:assembleDebug --console=plain
       - run: bash scripts/install-maestro.sh "$RUNNER_TEMP"
       - run: bash scripts/mobile-qa-api.sh "$RUNNER_TEMP/mobile-qa"
       - name: Enable emulator acceleration
@@ -84,17 +84,25 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Run Maestro on Android
+        id: maestro
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        env:
+          MAESTRO_OPTS: -Xmx768m
         with:
           api-level: 36
-          system-image-api-level: 34
+          system-image-api-level: 35
           arch: x86_64
-          # The Android 14 AOSP image avoids the Pixel Launcher in the Google APIs image.
+          # AOSP keeps the emulator focused on the app under test.
           target: default
-          emulator-build: 15081367 # Android Emulator 36.5.10 stable
+          emulator-build: 15261927 # Android Emulator 36.5.11 stable
           profile: pixel_5
+          cores: 2
+          ram-size: 2048M
           emulator-options: -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim
           script: bash scripts/mobile-qa-android.sh "$RUNNER_TEMP"
+      - name: Check for an emulator memory kill
+        if: failure() && steps.maestro.conclusion == 'failure'
+        run: sudo dmesg --color=never | grep -iE 'oom.kill.*qemu|killed process .*qemu' || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

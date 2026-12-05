@@ -1,3 +1,4 @@
+import { observeLiveRefresh } from '../../lib/live-refresh';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { BranchMenuAvailability, MenuAvailabilityCommand, StationCode, createApiClient } from '../../lib/api';
@@ -40,9 +41,9 @@ export function MenuAvailabilityPanel({ api, token, branchId, station, refreshVe
     }
 
     void load();
-    const timer = window.setInterval(() => void load(), 10000);
+    const stop = observeLiveRefresh(load, 10000);
 
-    return () => { active = false; window.clearInterval(timer); };
+    return () => { active = false; stop(); };
   }, [api, token, branchId, refreshVersion, refresh]);
 
   async function apply(event: FormEvent<HTMLFormElement>) {

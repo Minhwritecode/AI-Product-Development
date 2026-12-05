@@ -57,6 +57,8 @@ INSERT INTO branch_memberships (user_id, branch_id) VALUES ('smoke_kitchen', 'br
 INSERT INTO menu_categories (id, restaurant_id, name) VALUES ('smoke_cash_menu', 'rest_luminex', 'Menu test tiền mặt');
 INSERT INTO menu_items (id, restaurant_id, category_id, name, price, status, station_code)
 VALUES ('smoke_cash_item', 'rest_luminex', 'smoke_cash_menu', 'Món kiểm thử', 100000, 'PUBLISHED', 'KITCHEN');
+INSERT INTO restaurant_tables (id, area_id, label, capacity, status)
+VALUES ('smoke_browser_table', 'area_rooftop', 'T04', 4, 'READY');
 SQL
 
 node --input-type=module <<'JS'
@@ -72,7 +74,16 @@ async function json(url, init, expectedStatus = 200) {
 }
 
 assert.equal((await fetch(`${web}/health`)).status, 200);
-assert.match(await (await fetch(`${web}/guest`)).text(), /id="root"/);
+const guestEntry = await fetch(`${web}/guest`);
+assert.equal(guestEntry.headers.get('cache-control'), 'no-cache');
+const html = await guestEntry.text();
+assert.match(html, /id="root"/);
+const script = html.match(/src="(\/assets\/[^" ]+\.js)"/)?.[1];
+assert.ok(script, 'Vite entry must use a hashed asset URL');
+const asset = await fetch(`${web}${script}`, { headers: { 'accept-encoding': 'gzip' } });
+assert.match(asset.headers.get('cache-control') ?? '', /immutable/);
+assert.equal(asset.headers.get('content-encoding'), 'gzip');
+assert.equal((await fetch(`${web}/assets/missing-file.js`)).status, 404);
 assert.equal((await json(`${api}/ready`)).data.dependencies.postgres, 'ok');
 assert.equal((await json(`${web}/ready`)).data.dependencies.postgres, 'ok');
 
@@ -119,6 +130,7 @@ SELECT json_build_object(
   'receipts', (SELECT count(*) FROM bill_receipts),
   'closes', (SELECT json_agg(snapshot ORDER BY business_date, scope) FROM billing_day_closes),
   'ledger', (SELECT count(*) FROM inventory_ledger),
+  'incidents', (SELECT count(*) FROM shift_incident_acknowledgements),
   'audit', (SELECT count(*) FROM audit_logs)
 );
 SQL

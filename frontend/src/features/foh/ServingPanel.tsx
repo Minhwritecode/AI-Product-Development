@@ -1,3 +1,4 @@
+import { observeLiveRefresh } from '../../lib/live-refresh';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { createApiClient, StationTicket } from '../../lib/api';
 
@@ -31,9 +32,9 @@ export function ServingPanel({ api, token, branchId }: Props) {
 
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 10000);
+    const stop = observeLiveRefresh(refresh, 10000);
 
-    return () => { window.clearInterval(timer); revision.current += 1; };
+    return () => { stop(); revision.current += 1; };
   }, [refresh]);
 
   async function command(ticketId: string, action: 'pick-up' | 'serve') {

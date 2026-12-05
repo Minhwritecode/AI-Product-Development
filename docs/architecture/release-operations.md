@@ -93,13 +93,16 @@
 Workflow **Native mobile QA** chạy Maestro trên Android Emulator và iPhone
 Simulator khi thay đổi mobile, frontend hoặc backend. Hai job build app từ
 cùng mã nguồn và khởi tạo PostgreSQL tạm riêng. Android dùng ảnh hệ thống
-AOSP Android 14. Maestro chạy hàng chờ song ngữ,
+AOSP Android 15. Maestro chạy hàng chờ song ngữ,
 QR đúng bàn và mã lỗi, đăng nhập Thu ngân, giới hạn deep link, đăng xuất và
 thu hồi tài khoản đang đăng nhập. Android có thêm bước bật chế độ máy bay,
-xem dữ liệu cũ rồi thử lại. Artifact của từng job chứa báo cáo JUnit và ảnh
-màn hình khi có bước kiểm thử thất bại. Bước khởi tạo kiểm tra API QR trả đúng
-bàn trước khi chạy Maestro. Khi bước này hoặc job iOS thất bại, log CI ghi mã
-yêu cầu, thời gian phản hồi và mã lỗi PostgreSQL nếu có.
+xem dữ liệu cũ rồi thử lại. iPhone Simulator nhận deep link qua `simctl openurl`,
+sau đó Maestro kiểm tra màn hình và thao tác người dùng. QR tại bàn được mở
+khi app chưa chạy. Mã không hợp lệ được mở tiếp trên app đang chạy.
+Artifact của từng job chứa báo cáo JUnit và ảnh khi một bước thất bại.
+Bước khởi tạo kiểm tra API QR trả đúng bàn trước khi chạy Maestro. Nếu Android
+mất kết nối với emulator, job báo lỗi và lưu thông tin từ API trong giới hạn
+thời gian của bước chẩn đoán.
 [Maestro CLI](https://docs.maestro.dev/maestro-cli)
 
 Build kiểm thử dùng API loopback qua `LUMINEX_MOBILE_QA=true`. Android dùng
@@ -150,8 +153,10 @@ tắt mạng và quét QR bằng camera. [Maestro cho Android](https://docs.maes
 **Diễn tập cô lập.** Build hai image từ repository và chạy
 `bash scripts/smoke-compose.sh`. Bộ kiểm thử dùng dữ liệu mẫu, tự mở ca,
 gửi món, phục vụ, duyệt giảm giá, thu tiền mặt, mở biên nhận và chốt ca theo
-ngày của chi nhánh. Bộ kiểm thử so sánh bản phục hồi với database gốc và
-quan sát `/ready` khi dừng rồi khởi động lại PostgreSQL.
+ngày của chi nhánh. Tài khoản bếp báo hao hụt và tài khoản quản lý nhận xử lý
+trên đúng chi nhánh. Bộ kiểm thử so sánh dữ liệu tài chính, tồn kho, audit và
+xác nhận cảnh báo trên bản phục hồi với database gốc, rồi quan sát `/ready`
+khi dừng và khởi động lại PostgreSQL.
 
 **Trước khi chạy trên staging**, điền và xác nhận các thông số với người
 phụ trách vận hành và tài chính của từng chi nhánh. Giữ các bước trong
