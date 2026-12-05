@@ -7,6 +7,7 @@ import type { Order, OrderRepository } from './types.js';
 import type { TicketStatus } from '../station/types.js';
 import { guestRoundStatus } from './guest-status.js';
 import { issueTableToken, verifyTableToken } from './table-token.js';
+import { authorizeMenuAvailability, menuAvailabilityAccess, menuAvailabilityTransition, type BranchMenuAvailabilityItem } from './branch-availability.js';
 
 type OrderRow = { id: string; branch_id: string; service_session_id: string; status: Order['status']; round_number: number; course_policy: Order['coursePolicy'] };
 
@@ -74,14 +75,13 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
 
   async function writeLines(client: pg.PoolClient, orderId: string, branchId: string, lines: import('./types.js').OrderLineInput[]) {
     assert(lines.length > 0, 'VALIDATION_ERROR', 'At least one order line is required');
+    const menu = await requireAvailableMenu(client, branchId, lines.map((line) => line.menuItemId));
 
     for (const line of lines) {
       assert(Number.isInteger(line.quantity) && line.quantity > 0, 'VALIDATION_ERROR', 'Quantity must be a positive integer');
-      const item = await client.query<ItemRow>('SELECT mi.id,mi.name,mi.price,mi.currency,mi.station_code,mi.status FROM menu_items mi JOIN branches b ON b.restaurant_id=mi.restaurant_id WHERE mi.id=$1 AND b.id=$2 FOR UPDATE', [line.menuItemId, branchId]);
-      assert(item.rowCount && item.rows[0].status === 'PUBLISHED', 'ITEM_UNAVAILABLE', 'Menu item is unavailable', 409);
       const modifierIds = [...new Set(line.modifierOptionIds ?? [])];
-
-      const selected = item.rows[0];
+      const selected = menu.get(line.menuItemId);
+      assert(selected, 'ITEM_UNAVAILABLE', 'Món đã tạm hết hoặc ngừng bán. Vui lòng chọn món khác.', 409);
       let price = selected.price;
 
       if (modifierIds.length) {
@@ -97,6 +97,27 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
 
       await client.query('INSERT INTO order_lines(id,order_id,menu_item_id,item_name,unit_price,currency,quantity,modifiers,allergen_note,guest_note,station_code) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [`order_line_${randomUUID()}`, orderId, selected.id, selected.name, price, selected.currency, line.quantity, JSON.stringify(modifierIds), line.allergenNote?.trim() || null, line.guestNote?.trim() || null, selected.station_code]);
     }
+  }
+
+  async function requireAvailableMenu(client: pg.PoolClient, branchId: string, menuItemIds: string[]) {
+    const ids = [...new Set(menuItemIds)];
+
+    const menu = await client.query<ItemRow>(
+      `SELECT mi.id,mi.name,mi.price,mi.currency,mi.station_code,mi.status
+       FROM menu_items mi JOIN branches b ON b.restaurant_id=mi.restaurant_id
+       WHERE b.id=$1 AND mi.id=ANY($2::text[]) ORDER BY mi.id FOR SHARE OF mi`, [branchId, ids]
+    );
+    // Read branch overrides after obtaining the same item lock used by availability commands.
+
+    const soldOut = await client.query(
+      'SELECT 1 FROM branch_menu_availability WHERE branch_id=$1 AND menu_item_id=ANY($2::text[]) AND status=\'SOLD_OUT\' LIMIT 1',
+      [branchId, ids]
+    );
+
+    assert(menu.rows.length === ids.length && menu.rows.every((item) => item.status === 'PUBLISHED') && !soldOut.rowCount,
+      'ITEM_UNAVAILABLE', 'Món đã tạm hết hoặc ngừng bán. Vui lòng chọn món khác.', 409);
+
+    return new Map(menu.rows.map((item) => [item.id, item]));
   }
 
   type TableQr = { branch_id: string; qr_token_version: number; session_id: string | null };
@@ -129,6 +150,65 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
   }
 
   return {
+    async branchMenuAvailability(actor, branchId) {
+      const { canManage, roles } = menuAvailabilityAccess(actor, branchId);
+
+      const result = await pool.query<{
+        menu_item_id: string; item_name: string; station_code: BranchMenuAvailabilityItem['stationCode'];
+        status: BranchMenuAvailabilityItem['status']; ticket_id: string; reason: string; updated_at: Date;
+      }>(`SELECT a.menu_item_id, mi.name AS item_name, ticket.station_code, a.status, a.ticket_id, a.reason, a.updated_at
+           FROM branch_menu_availability a JOIN menu_items mi ON mi.id=a.menu_item_id
+           JOIN ticket_snapshots ticket ON ticket.id=a.ticket_id AND ticket.branch_id=a.branch_id
+           WHERE a.branch_id=$1 AND a.status IN ('PENDING', 'SOLD_OUT') ORDER BY a.updated_at DESC, a.menu_item_id`, [branchId]);
+
+      const postSendRejection = canManage ? (await pool.query<{ rejected: number; sent: number }>(
+        `SELECT COALESCE(sum(jsonb_array_length(ticket.snapshot->'lines')) FILTER (WHERE ticket.status='REJECTED'), 0)::int AS rejected,
+                COALESCE(sum(jsonb_array_length(ticket.snapshot->'lines')), 0)::int AS sent
+         FROM branches b JOIN ticket_snapshots ticket ON ticket.branch_id=b.id
+         WHERE b.id=$1 AND ticket.created_at >= date_trunc('day', now(), b.timezone)`, [branchId]
+      )).rows[0] : null;
+
+      return {
+        unavailableItemIds: result.rows.filter((row) => row.status === 'SOLD_OUT').map((row) => row.menu_item_id),
+        canManage,
+        items: result.rows.filter((row) => canManage || roles.includes(row.station_code)).map((row) => ({
+          menuItemId: row.menu_item_id, itemName: row.item_name, stationCode: row.station_code,
+          status: row.status, ticketId: row.ticket_id, reason: row.reason, updatedAt: row.updated_at.toISOString()
+        })),
+        postSendRejection,
+        asOf: new Date().toISOString()
+      };
+    },
+    async commandMenuAvailability(actor, branchId, menuItemId, command, reason, key, requestId) {
+      authorizeMenuAvailability(actor, branchId);
+
+      return transaction(actor.id, key, 'BRANCH_MENU_AVAILABILITY', JSON.stringify([branchId, menuItemId, command, reason]), async (client) => {
+        const item = await client.query(
+          `SELECT mi.id FROM menu_items mi JOIN branches b ON b.restaurant_id=mi.restaurant_id
+           WHERE mi.id=$1 AND b.id=$2 FOR NO KEY UPDATE OF mi`, [menuItemId, branchId]
+        );
+
+        assert(item.rowCount, 'NOT_FOUND', 'Không tìm thấy món tại chi nhánh.', 404);
+
+        const current = await client.query<{ status: 'PENDING' | 'SOLD_OUT' | 'AVAILABLE' }>(
+          'SELECT status FROM branch_menu_availability WHERE branch_id=$1 AND menu_item_id=$2 FOR UPDATE', [branchId, menuItemId]
+        );
+
+        const status = menuAvailabilityTransition(current.rows[0]?.status, command);
+        await client.query(
+          'UPDATE branch_menu_availability SET status=$3, reason=$4, updated_at=now() WHERE branch_id=$1 AND menu_item_id=$2',
+          [branchId, menuItemId, status, reason]
+        );
+        const action = { suspend: 'BRANCH_MENU_SUSPENDED', resume: 'BRANCH_MENU_RESUMED', dismiss: 'BRANCH_MENU_SHORTAGE_DISMISSED' }[command];
+
+        await client.query(
+          `INSERT INTO audit_logs(branch_id, actor_id, action, entity_type, entity_id, request_id, reason)
+           VALUES ($1, $2, $3, 'MENU_ITEM', $4, $5, $6)`, [branchId, actor.id, action, menuItemId, requestId, reason]
+        );
+
+        return { status };
+      });
+    },
     async createDraft(actor, input, key, requestId) {
       assertPermission(actor, 'queue:write', input.branchId);
 
@@ -172,6 +252,7 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
         await assertSessionOrdering(client, found.rows[0].service_session_id, found.rows[0].branch_id);
         const lines = await client.query<{ menu_item_id: string; item_name: string; quantity: number; modifiers: string[]; allergen_note: string | null; guest_note: string | null; station_code: 'KITCHEN' | 'BAR' }>('SELECT menu_item_id,item_name,quantity,modifiers,allergen_note,guest_note,station_code FROM order_lines WHERE order_id=$1 ORDER BY id', [orderId]);
         assert(lines.rowCount, 'CONFLICT', 'Order has no lines', 409);
+        await requireAvailableMenu(client, found.rows[0].branch_id, lines.rows.map((line) => line.menu_item_id));
         await snapshotOrderRecipes(client, orderId);
         await client.query('UPDATE orders SET status=$2,sent_at=now() WHERE id=$1', [orderId, 'SENT']);
 
@@ -276,9 +357,15 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
       );
 
       assert(table.rows[0], 'UNAUTHENTICATED', 'Table QR is invalid', 401);
-      const items = await pool.query<{ id: string; name: string; description: string; price: string; currency: string; allergen_codes: string[]; station_code: 'KITCHEN' | 'BAR' }>('SELECT mi.id,mi.name,mi.description,mi.price,mi.currency,mi.allergen_codes,mi.station_code FROM menu_items mi JOIN branches b ON b.restaurant_id=mi.restaurant_id WHERE b.id=$1 AND mi.status=$2 ORDER BY mi.name', [payload.branchId, 'PUBLISHED']);
 
-      return { branchId: payload.branchId, tableId: payload.tableId, tableLabel: table.rows[0].label, serviceSessionId: payload.sessionId, items: items.rows.map((item) => ({ id: item.id, name: item.name, description: item.description, price: Number(item.price), currency: item.currency, allergenCodes: item.allergen_codes, stationCode: item.station_code })) };
+      const items = await pool.query<{ id: string; name: string; description: string; price: string; currency: string; allergen_codes: string[]; station_code: 'KITCHEN' | 'BAR'; available: boolean }>(
+        `SELECT mi.id, mi.name, mi.description, mi.price, mi.currency, mi.allergen_codes, mi.station_code, sold_out.menu_item_id IS NULL AS available
+         FROM menu_items mi JOIN branches b ON b.restaurant_id=mi.restaurant_id
+         LEFT JOIN branch_menu_availability sold_out ON sold_out.branch_id=b.id AND sold_out.menu_item_id=mi.id AND sold_out.status='SOLD_OUT'
+         WHERE b.id=$1 AND mi.status='PUBLISHED' ORDER BY mi.name`, [payload.branchId]
+      );
+
+      return { branchId: payload.branchId, tableId: payload.tableId, tableLabel: table.rows[0].label, serviceSessionId: payload.sessionId, items: items.rows.map((item) => ({ id: item.id, name: item.name, description: item.description, price: Number(item.price), currency: item.currency, allergenCodes: item.allergen_codes, stationCode: item.station_code, available: item.available })) };
     },
     async submitGuestRequest(token, lines, key) {
       assert(lines.length > 0, 'VALIDATION_ERROR', 'At least one request line is required');
@@ -295,6 +382,7 @@ export function createPostgresOrderRepository(pool: pg.Pool, tokenSecret = 'lumi
         );
 
         assert(table.rowCount, 'UNAUTHENTICATED', 'Table QR is invalid', 401);
+        await requireAvailableMenu(client, guest.branchId, lines.map((line) => line.menuItemId));
         const id = `request_${randomUUID()}`;
         const created = await client.query<{ id: string; branch_id: string; service_session_id: string; status: 'SUBMITTED'; payload: { lines: import('./types.js').OrderLineInput[] }; created_at: Date }>('INSERT INTO foh_requests(id,branch_id,service_session_id,payload) VALUES($1,$2,$3,$4) RETURNING id,branch_id,service_session_id,status,payload,created_at', [id, guest.branchId, guest.serviceSessionId, JSON.stringify({ lines })]);
         const row = created.rows[0];

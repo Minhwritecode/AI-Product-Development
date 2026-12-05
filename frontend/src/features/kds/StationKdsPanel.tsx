@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { createApiClient, StationCode, StationCommand, StationCommandDetails, StationTicket, TicketStatus } from '../../lib/api';
+import { MenuAvailabilityPanel } from './MenuAvailabilityPanel';
 
 type Props = { api: ReturnType<typeof createApiClient>; token: string; branchId: string };
 
@@ -114,7 +115,10 @@ function StationBoard({ api, token, branchId, station }: Props & { station: Stat
   const [busyId, setBusyId] = useState('');
   const [actionError, setActionError] = useState('');
   const [detail, setDetail] = useState<{ ticket: StationTicket; action: DetailAction } | null>(null);
+  const [requestedTicket, setRequestedTicket] = useState(() => window.location.hash.slice(1));
+  const [availabilityVersion, setAvailabilityVersion] = useState(0);
   const retry = useRef<{ fingerprint: string; key: string } | undefined>(undefined);
+  const focusedTicket = useRef('');
   const revision = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -139,6 +143,28 @@ function StationBoard({ api, token, branchId, station }: Props & { station: Stat
     return () => { window.clearInterval(timer); revision.current += 1; };
   }, [refresh]);
 
+  useEffect(() => {
+    function followTicket() {
+      focusedTicket.current = '';
+      setRequestedTicket(window.location.hash.slice(1));
+    }
+
+    window.addEventListener('hashchange', followTicket);
+
+    return () => window.removeEventListener('hashchange', followTicket);
+  }, []);
+
+  useEffect(() => {
+    if (!requestedTicket.startsWith('ticket-') || requestedTicket === focusedTicket.current) return;
+    const ticket = tickets?.find((row) => `ticket-${encodeURIComponent(row.id)}` === requestedTicket);
+    const element = ticket && document.getElementById(`ticket-${ticket.id}`);
+
+    if (element) {
+      focusedTicket.current = requestedTicket;
+      element.focus();
+    }
+  }, [tickets, requestedTicket]);
+
   async function submit(ticket: StationTicket, command: StationCommand, details?: StationCommandDetails) {
     const fingerprint = JSON.stringify([ticket.id, command, details]);
     const key = retry.current?.fingerprint === fingerprint ? retry.current.key : crypto.randomUUID();
@@ -148,6 +174,8 @@ function StationBoard({ api, token, branchId, station }: Props & { station: Stat
 
     try {
       await api.commandTicket(token, ticket.id, command, details, key);
+
+      if (command === 'shortage') setAvailabilityVersion((value) => value + 1);
       retry.current = undefined;
       setDetail(null);
       await refresh();
@@ -158,13 +186,14 @@ function StationBoard({ api, token, branchId, station }: Props & { station: Stat
     }
   }
 
-  const displayed = tickets?.filter((ticket) => filters[filter].statuses.includes(ticket.status)) ?? [];
+  const displayed = tickets?.filter((ticket) => filters[filter].statuses.includes(ticket.status)
+    || `ticket-${encodeURIComponent(ticket.id)}` === requestedTicket) ?? [];
 
   return <>
     <div className="kds-filter-bar">
       <div className="button-row" aria-label="Lọc phiếu">
         {filters.map((item, index) => <button key={item.name} className="button button-secondary" aria-pressed={filter === index}
-          onClick={() => setFilter(index)}>{item.name}{tickets && ` (${tickets.filter((ticket) => item.statuses.includes(ticket.status)).length})`}</button>)}
+          onClick={() => { setFilter(index); setRequestedTicket(''); }}>{item.name}{tickets && ` (${tickets.filter((ticket) => item.statuses.includes(ticket.status)).length})`}</button>)}
       </div>
       <button className="button button-secondary" onClick={() => void refresh()}>Làm mới</button>
     </div>
@@ -172,13 +201,14 @@ function StationBoard({ api, token, branchId, station }: Props & { station: Stat
       asOf ? `Cập nhật lúc ${asOf}` : 'Đang tải phiếu…'}</p>
     {error && <p className="form-error" role="alert">{error}</p>}
     {actionError && !detail && <p className="form-error" role="alert">{actionError}</p>}
+    <MenuAvailabilityPanel api={api} token={token} branchId={branchId} station={station} refreshVersion={availabilityVersion} />
     <div className="kds-grid">
       {displayed.map((ticket) => {
         const primary = nextAction[ticket.status];
         const busy = Boolean(busyId);
         const shortage = ticket.shortage;
 
-        return <article key={ticket.id} className="kds-card" aria-label={`${ticket.tableLabel}, lượt ${ticket.roundNumber}`}>
+        return <article key={ticket.id} id={`ticket-${ticket.id}`} tabIndex={-1} className="kds-card" aria-label={`${ticket.tableLabel}, lượt ${ticket.roundNumber}`}>
           <header className="kds-card-header">
             <div><h2>{ticket.tableLabel}</h2><p>Lượt {ticket.roundNumber}{ticket.coursePolicy === 'SERVE_TOGETHER' && ' · Ra cùng lúc'}</p></div>
             <div className="kds-card-meta">
@@ -224,7 +254,12 @@ function StationBoard({ api, token, branchId, station }: Props & { station: Stat
 export function StationKdsPanel({ roles, ...props }: Props & { roles: string[] }) {
   const allStations = roles.some((role) => ['OWNER', 'ADMIN', 'MANAGER'].includes(role));
   const stations = (['KITCHEN', 'BAR'] as const).filter((item) => allStations || roles.includes(item));
-  const [station, setStation] = useState<StationCode>(stations[0] ?? 'KITCHEN');
+
+  const [station, setStation] = useState<StationCode>(() => {
+    const requested = new URLSearchParams(window.location.search).get('station');
+
+    return stations.find((code) => code === requested) ?? stations[0] ?? 'KITCHEN';
+  });
 
   return <section className="operations-view kds-view" aria-labelledby="kds-title">
     <header className="workspace-heading"><h1 id="kds-title">{stations.length > 1 ? 'Bếp và quầy bar' : stationNames[station]}</h1>

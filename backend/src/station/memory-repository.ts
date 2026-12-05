@@ -6,6 +6,7 @@ import type { StationRepository, StationTicket } from './types.js';
 export function createMemoryStationRepository(operations: OperationsRepository): StationRepository {
   const tickets = new Map<string, StationTicket>();
   const replay = new Map<string, { fingerprint: string; result: StationTicket }>();
+  const shortageReports: StationTicket[] = [];
 
   return {
     async listTickets(actor, branchId, stationCode, status) {
@@ -60,6 +61,8 @@ export function createMemoryStationRepository(operations: OperationsRepository):
 
       for (const updated of updates) tickets.set(updated.id, updated);
       const result = tickets.get(ticketId) ?? ticket;
+
+      if (command.action === 'shortage') shortageReports.push(result);
       replay.set(replayKey, { fingerprint, result });
 
       return result;
@@ -67,6 +70,14 @@ export function createMemoryStationRepository(operations: OperationsRepository):
 
     readLocalTicketStatuses(orderId) {
       return [...tickets.values()].flatMap((ticket) => ticket.orderId === orderId ? [ticket.status] : []);
+    },
+
+    readLocalBranchTickets(branchId) {
+      return [...tickets.values()].filter((ticket) => ticket.branchId === branchId);
+    },
+
+    readLocalShortageReports(branchId) {
+      return shortageReports.filter((ticket) => ticket.branchId === branchId);
     },
 
     createTicketDirect(ticket) {

@@ -1,0 +1,14 @@
+.quick-settings h2 { margin: 0 0 .75rem; font-size: 1.125rem; }
+.quick-settings .workspace-heading p { color: var(--soft); }
+.quick-settings-layout, .quick-settings-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.quick-settings-form { display: grid; gap: 1rem; margin-block-start: 1rem; justify-items: start; }
+.quick-settings-form .quick-settings-fields { width: 100%; }
+.quick-settings label { min-width: 0; font-size: 1rem; }
+.quick-settings input:not([type="checkbox"]), .quick-settings select { width: 100%; min-height: 44px; }
+.quick-settings-visibility { display: flex; align-items: center; min-height: 44px; }
+.quick-settings-list { list-style: none; margin: 0; padding: 0; }
+.quick-settings-item { display: grid; gap: .25rem; min-height: 44px; padding: .625rem 0; width: 100%; text-align: left; background: none; color: inherit; border: 0; border-block-start: 1px solid var(--line); overflow-wrap: anywhere; }
+.quick-settings-item[aria-pressed="true"] strong { color: var(--teal); }
+.quick-settings-item span { color: var(--soft); }
+@media (max-width: 900px) { .quick-settings-layout { grid-template-columns: 1fr; } }
+@media (max-width: 520px) { .quick-settings-fields { grid-template-columns: 1fr; } }

@@ -823,3 +823,35 @@ POST /api/v1/branches/:id/end-of-day/close
 - External POS/accounting import có schema validation, external event ID,
   quarantine/replay và reconciliation trước khi tác động inventory/financial data.
 - Export áp dụng cùng quyền với màn hình; PII/payment data có field-level policy.
+
+## F-26 Kiểm tồn trong ngày và cảnh báo kho
+
+- Nhân viên có quyền kiểm kê ghi lượng đếm đầu ngày bằng đơn vị tồn chuẩn của nguyên liệu. Chi nhánh dùng ngày theo múi giờ của mình. Dự kiến dùng lấy từ định lượng nhập tay hoặc trung bình các ngày có số liệu trong 14 ngày trước. Giao diện giữ riêng trạng thái thiếu dữ liệu.
+- Khi lượng đầu ngày chạm ngưỡng hoặc thấp hơn dự kiến, người có quyền có thể gửi yêu cầu bổ sung giữa hai kho qua luồng duyệt, xuất và nhận hàng hiện có. Nếu nhu cầu trong ca vượt dự kiến hoặc tồn ước tính chạm ngưỡng, màn quản lý hiển thị nguyên liệu cần kiểm tra.
+- Phục vụ, Bếp và Bar có thể báo sai món, đổ vỡ, hỏng hàng hoặc sử dụng chưa ghi nhận. Biểu mẫu chỉ cung cấp tên và đơn vị của nguyên liệu đang theo dõi trong ngày. Khi có lượng hao hụt, chứng từ đi qua bước duyệt hao hụt hiện có. Khách đông được ghi là thay đổi nhu cầu. Chốt cuối ngày giữ lượng đã ghi nhận và chênh lệch chưa giải thích riêng. Số đếm là bằng chứng để đối soát.
+
+## F-27 Hết món cấp chi nhánh
+
+- Báo thiếu từ phiếu Bếp/Bar tạo đề xuất cho chi nhánh của phiếu. Quản lý xác nhận tạm ngừng hoặc mở bán lại với lý do. Màn nhân viên, menu QR và kiểm tra khi gửi món dùng cùng trạng thái chi nhánh. Phiếu đã gửi giữ nội dung lúc gửi.
+
+## F-28 Hàng chờ theo cỡ nhóm
+
+- Lễ tân xem đề xuất bàn sẵn sàng theo sức chứa, lượt đã gọi và nhóm đến trước. Khi nhóm nhỏ có bàn phù hợp, giao diện giải thích vì sao nhóm lớn còn chờ. Nhân viên xác nhận thao tác. QR giữ khoảng chờ và tình trạng theo chi nhánh.
+
+## F-29 Sự cố trong ca
+
+- Quản lý xem phiếu trễ hoặc thiếu món, yêu cầu QR đang chờ, bàn cần vệ sinh và cảnh báo kho đang mở. Nhận xử lý lưu người nhận, thời điểm và audit. Thời gian từ lúc phát sinh đến lúc nhận hiển thị cùng liên kết nguồn. Kết thúc nghiệp vụ thực hiện tại phiếu, yêu cầu, bàn hoặc chứng từ gốc.
+
+## F-30 Menu nhanh qua QR tại cửa
+
+- Theo `FR-FOH-02` và `FR-FOH-03`. Khách chọn quỹ thời gian ngay trên QR. Mặc định 30 phút, có tiếng Việt và tiếng Anh. Chi nhánh cấu hình tên món song ngữ và khoảng thời gian chuẩn bị cho từng món. QR dùng giá và trạng thái mở bán từ thực đơn chính.
+- Nếu tình trạng bàn cập nhật và đang nhận khách, QR ưu tiên món khi tổng cận trên của thời gian chờ bàn và chuẩn bị nằm trong quỹ thời gian. Hai khoảng hiển thị riêng. Thời gian chuẩn bị tính từ lúc gọi món. Ước tính chưa gồm thời gian dùng bữa và thanh toán.
+- Khi thiếu ước tính bàn, tải menu lỗi hoặc chưa có món phù hợp, khách vẫn có hướng dẫn hỏi nhân viên. Món hết tại chi nhánh hoặc ngừng bán toàn nhà hàng được loại khỏi menu nhanh. Chọn món nhanh không gửi đơn và không thay đổi hàng chờ.
+- Owner, Admin hoặc Quản lý có quyền `queue:write` tại chi nhánh lưu qua `POST /api/v1/branches/:branchId/quick-menu/:menuItemId/save`, kèm `Idempotency-Key` và phiên bản cấu hình. Yêu cầu ghi đồng thời dùng phiên bản cũ trả `409`. Menu công khai đọc qua `GET /api/v1/guest/front-door/quick-menu?branchId=…`.
+
+## F-31 Truy nguyên chênh lệch tồn kho
+
+- Theo `FR-DB-02` và `US-WA-02`. Quản lý có quyền `dashboard:read` mở **Báo cáo kho**, chọn chi nhánh và ngày kinh doanh theo múi giờ của chi nhánh. Một dòng nguyên liệu ưu tiên số đếm đã chốt của **Tồn kho trong ngày**. Nếu chưa có dòng đã chốt, báo cáo dùng phiếu kiểm kê đã gửi, đã duyệt hoặc đã khóa.
+- Chênh lệch kiểm tồn trong ngày lấy tồn đầu cộng nhập, xuất ròng, rồi trừ dùng theo định mức, hao hụt đã ghi và tồn đếm cuối ngày. Phiếu kiểm kê dùng công thức `BR-08`. Dòng thiếu định mức, thiếu biến động hoặc cần đối chiếu đơn vị có nhãn riêng. Tổng hiển thị số dòng lệch. Đối chiếu sổ kho với số dư hiện tại cũng dùng số dòng lệch và giữ riêng các dòng cần đối chiếu đơn vị.
+- Chọn nguyên liệu để mở phiếu nhập, chuyển kho, hao hụt, sổ biến động và phiên bản công thức từ lúc gửi món. Mốc thời gian lấy từ phiếu đã phục vụ và bản ghi định lượng trên dòng đơn. Dòng kiểm tồn đã chốt giới hạn chứng từ từ lần đếm đầu đến trước lần đếm cuối. Các trường hợp còn lại dùng ngày kinh doanh. Khi truy từ số dư một kho, chuyển kho và sổ biến động lọc theo kho đó. Phiếu nhập, hao hụt và công thức vẫn theo chi nhánh.
+- `GET /api/v1/branches/:branchId/inventory-variance?day=…` trả danh sách kiểm kê. Thêm `/:ingredientId` để đọc chi tiết, với `locationId` tùy chọn cho đối chiếu một kho và `page` cho chứng từ. Trạng thái chứng từ phản ánh lúc tải chi tiết. Dữ liệu kiểm kê đã chốt giữ số liệu lúc chốt.

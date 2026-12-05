@@ -14,6 +14,16 @@ export type FrontDoorStatus = { branchId: string; operatingState: OperatingState
 
 export type QueueEntry = { id: string; branchId: string; queueCode: string; accessToken: string; status: QueueEntryStatus; partySize: number; timeBudgetMinutes: number; language: GuestLanguage; nickname?: string; notificationOptIn: boolean; createdAt: string; calledAt?: string; completedAt?: string };
 
+export type QueueTable = { label: string; capacity: number };
+
+export type QueueTableFit = {
+  status: 'RECOMMENDED' | 'FITS' | 'NO_TABLE' | 'WAIT_TURN';
+  table?: QueueTable;
+  earlierWaiting?: { queueCode: string; partySize: number }[];
+};
+
+export type HostQueueEntry = QueueEntry & { tableFit?: QueueTableFit };
+
 export type Reservation = { id: string; branchId: string; status: ReservationStatus; partySize: number; reservedFor: string; durationMinutes: number; holdUntil?: string; language: GuestLanguage; nickname?: string; createdAt: string; updatedAt: string };
 
 export type CreateQueueInput = { branchId: string; partySize: number; timeBudgetMinutes: number; language: GuestLanguage; nickname?: string; notificationOptIn?: boolean; contact?: string };
@@ -27,7 +37,7 @@ export type FohRepository = {
   joinQueue(input: CreateQueueInput, idempotencyKey: string): Promise<QueueEntry>;
   getQueueEntry(queueId: string, accessToken: string): Promise<QueueEntry>;
   leaveQueue(queueId: string, accessToken: string, idempotencyKey: string): Promise<QueueEntry>;
-  listQueue(actor: Actor, branchId: string): Promise<QueueEntry[]>;
+  listQueue(actor: Actor, branchId: string): Promise<HostQueueEntry[]>;
   commandQueue(actor: Actor, queueId: string, command: 'call' | 'seat' | 'cancel' | 'expire', requestId: string, reason?: string): Promise<QueueEntry>;
   listReservations(actor: Actor, branchId: string, date?: string): Promise<Reservation[]>;
   createReservation(actor: Actor, input: CreateReservationInput, idempotencyKey: string, requestId: string): Promise<Reservation>;

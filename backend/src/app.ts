@@ -1,6 +1,7 @@
 import { registerDeviceRoutes } from './notifications/device-routes.js';
 import pg from 'pg';
 import { registerInsightsRoutes } from './insights/routes.js';
+import { registerStockDayRoutes } from './stock-day/routes.js';
 import cors from '@fastify/cors';
 import fastifyJwt from '@fastify/jwt';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
@@ -8,9 +9,11 @@ import { createMemoryFloorRepository } from './floor/memory-repository.js';
 import { registerFloorRoutes } from './floor/routes.js';
 import type { FloorRepository } from './floor/types.js';
 import { createMemoryFohRepository } from './foh/memory-repository.js';
+import { registerQuickMenuRoutes } from './foh/quick-menu-routes.js';
 import { registerFohRoutes } from './foh/routes.js';
 import type { FohRepository } from './foh/types.js';
 import { createMemoryOperationsRepository } from './operations/memory-repository.js';
+import { registerInventoryVarianceRoutes } from './operations/inventory-variance-routes.js';
 import { registerOperationsRoutes } from './operations/routes.js';
 import type { OperationsRepository } from './operations/types.js';
 import { createMemoryOrderRepository } from './order/memory-repository.js';
@@ -52,8 +55,11 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   const app = Fastify({ logger: true, disableRequestLogging: true, bodyLimit: 262144, trustProxy: options.trustOneProxy ? (_address, hop) => hop === 0 : false });
   const repository = options.repository ?? createMemoryRepository();
   const operationsRepository = options.operationsRepository ?? createMemoryOperationsRepository();
-  const fohRepository = options.fohRepository ?? createMemoryFohRepository();
   const floorRepository = options.floorRepository ?? createMemoryFloorRepository();
+
+  const fohRepository = options.fohRepository ?? createMemoryFohRepository(async (current, branchId) =>
+    (await floorRepository.board(current, branchId)).tables.filter((table) => table.status === 'READY'));
+
   const stationRepository = options.stationRepository ?? createMemoryStationRepository(operationsRepository);
   const orderRepository = options.orderRepository ?? createMemoryOrderRepository(stationRepository);
   const jwtSecret = options.jwtSecret ?? process.env.JWT_SECRET ?? 'luminex-local-development-secret';
@@ -127,7 +133,10 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   if (options.billingRepository) registerBillingRoutes(app, options.billingRepository, authenticate, options.paymentGatewaySecret);
 
   if (options.insightsPool) {
+    registerQuickMenuRoutes(app, options.insightsPool, authenticate);
+    registerInventoryVarianceRoutes(app, options.insightsPool, authenticate);
     registerInsightsRoutes(app, options.insightsPool, authenticate);
+    registerStockDayRoutes(app, options.insightsPool, authenticate);
     registerDeviceRoutes(app, options.insightsPool, authenticate, options.devicePushEnabled ?? false);
   }
 

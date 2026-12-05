@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { assert, assertBranchScope, assertPermission } from '../platform/errors.js';
-import type { CreateQueueInput, CreateReservationInput, FohRepository, FrontDoorStatus, OperatingState, QueueEntry, Reservation } from './types.js';
+import type { Actor } from '../platform/types.js';
+import { matchQueueTables } from './queue-fit.js';
+import type { CreateQueueInput, CreateReservationInput, FohRepository, FrontDoorStatus, OperatingState, QueueEntry, QueueTable, Reservation } from './types.js';
 
-export function createMemoryFohRepository(): FohRepository {
+export function createMemoryFohRepository(readReadyTables?: (actor: Actor, branchId: string) => Promise<QueueTable[]>): FohRepository {
   const entries = new Map<string, QueueEntry>();
   const reservations = new Map<string, Reservation>();
   const queueIdempotency = new Map<string, QueueEntry>();
@@ -91,7 +93,10 @@ export function createMemoryFohRepository(): FohRepository {
       assertPermission(actor, 'queue:read');
       assertBranchScope(actor, branchId);
 
-      return [...entries.values()].flatMap((entry) => entry.branchId === branchId ? [copyEntry({ ...entry, accessToken: '' })] : []);
+      const queue = [...entries.values()].flatMap((entry) => entry.branchId === branchId ? [copyEntry({ ...entry, accessToken: '' })] : []);
+      const tables = await readReadyTables?.(actor, branchId) ?? [];
+
+      return matchQueueTables(queue, tables);
     },
 
     async listReservations(actor, branchId, date) {
@@ -113,6 +118,12 @@ export function createMemoryFohRepository(): FohRepository {
       assertBranchScope(actor, entry.branchId);
       assert(command !== 'cancel' || Boolean(reason?.trim()), 'VALIDATION_ERROR', 'Cancellation reason is required');
       assert((command === 'call' && entry.status === 'WAITING') || (command === 'seat' && entry.status === 'CALLED') || (command === 'cancel' && ['WAITING', 'CALLED'].includes(entry.status)) || (command === 'expire' && ['WAITING', 'CALLED'].includes(entry.status)), 'CONFLICT', 'Queue entry cannot transition from this state', 409);
+
+      if (command === 'call' && (reason?.length ?? 0) < 3) {
+        const firstWaiting = [...entries.values()].find((candidate) => candidate.branchId === entry.branchId && candidate.status === 'WAITING');
+
+        assert(firstWaiting?.id === entry.id, 'VALIDATION_ERROR', 'Nhập lý do khi gọi nhóm đến sau.', 422);
+      }
 
       if (command === 'call') entry.status = 'CALLED';
 

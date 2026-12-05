@@ -11,6 +11,27 @@ export function registerOrderRoutes(
   authenticate: onRequestHookHandler,
   stationRepository?: StationRepository
 ): void {
+  app.get<{ Params: { branchId: string } }>('/api/v1/branches/:branchId/menu-availability', { preHandler: authenticate }, async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+
+    return envelope(await orderRepository.branchMenuAvailability(actor(request), request.params.branchId), request.id);
+  });
+
+  for (const command of ['suspend', 'resume', 'dismiss'] as const) {
+    app.post<{ Params: { branchId: string; menuItemId: string }; Body: { reason: string } }>(
+      '/api/v1/branches/:branchId/menu-availability/:menuItemId/' + command,
+      { preHandler: authenticate, schema: { body: { type: 'object', required: ['reason'], additionalProperties: false,
+        properties: { reason: { type: 'string', minLength: 3, maxLength: 200 } } } } },
+      async (request) => {
+        const reason = request.body.reason.trim();
+        assert(reason.length >= 3, 'VALIDATION_ERROR', 'Nhập lý do có ít nhất 3 ký tự.', 422);
+
+        return envelope(await orderRepository.commandMenuAvailability(actor(request), request.params.branchId, request.params.menuItemId,
+          command, reason, readIdempotencyKey(request), request.id), request.id);
+      }
+    );
+  }
+
   app.post<{ Params: { tableId: string } }>('/api/v1/tables/:tableId/qr-token', { preHandler: authenticate }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
 

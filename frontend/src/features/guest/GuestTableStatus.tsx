@@ -18,8 +18,7 @@ const copy = {
   }
 } satisfies Record<'vi' | 'en', { statuses: Record<GuestRoundStatus, string>; [key: string]: string | Record<GuestRoundStatus, string> }>;
 
-export function GuestTableStatus({ api, token }: { api: ReturnType<typeof createApiClient>; token: string }) {
-  const [language, setLanguage] = useState<'vi' | 'en'>('vi');
+export function GuestTableStatus({ api, token, language }: { api: ReturnType<typeof createApiClient>; token: string; language: 'vi' | 'en' }) {
   const [value, setValue] = useState<GuestServiceStatus | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'stale' | 'invalid'>('loading');
   const [refresh, setRefresh] = useState(0);
@@ -58,11 +57,7 @@ export function GuestTableStatus({ api, token }: { api: ReturnType<typeof create
   }, [api, token, refresh]);
 
   return <section className="guest-service-status" aria-labelledby="guest-service-title" lang={language}>
-    <header><h2 id="guest-service-title">{text.title}</h2>
-      <button className="button button-secondary" type="button" onClick={() => setLanguage(language === 'vi' ? 'en' : 'vi')}>
-        {language === 'vi' ? 'English' : 'Tiếng Việt'}
-      </button>
-    </header>
+    <header><h2 id="guest-service-title">{text.title}</h2></header>
     <div aria-live="polite">
       {state === 'loading' && <p>{text.loading}</p>}
       {state === 'invalid' && <p>{text.unavailable}</p>}

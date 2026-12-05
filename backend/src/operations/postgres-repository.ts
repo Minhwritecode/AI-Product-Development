@@ -638,7 +638,14 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
       filters.branchIds.forEach((branchId) => assertPermission(actor, 'dashboard:read', branchId));
 
       const [balanceRows, ledgerRows, purchaseOrderRows, stockRequestRows, wastageRows, countRows, countLineRows] = await Promise.all([
-        pool.query<{ location_id: string; branch_id?: string; location_label: string; location_kind: 'WAREHOUSE' | 'BRANCH'; ingredient_id: string; quantity: NumericRow; reorder_point: NumericRow; unit: string; updated_at: string; reconciliation_required: boolean }>('SELECT sb.location_id, sl.branch_id, sl.label AS location_label, sl.kind AS location_kind, sb.ingredient_id, sb.quantity, COALESCE(srp.reorder_point, 0) AS reorder_point, sb.unit, sb.updated_at, sb.reconciliation_required FROM stock_balances sb JOIN stock_locations sl ON sl.id = sb.location_id LEFT JOIN stock_reorder_points srp ON srp.location_id = sb.location_id AND srp.ingredient_id = sb.ingredient_id AND srp.unit = sb.unit WHERE sl.branch_id = ANY($1::text[])', [filters.branchIds]),
+        pool.query<{ location_id: string; branch_id?: string; location_label: string; location_kind: 'WAREHOUSE' | 'BRANCH'; ingredient_id: string; ingredient_name: string; quantity: NumericRow; reorder_point: NumericRow; unit: string; updated_at: string; reconciliation_required: boolean }>(`
+          SELECT sb.location_id, sl.branch_id, sl.label AS location_label, sl.kind AS location_kind, sb.ingredient_id,
+            i.name AS ingredient_name, sb.quantity, COALESCE(srp.reorder_point, 0) AS reorder_point,
+            sb.unit, sb.updated_at, sb.reconciliation_required
+          FROM stock_balances sb JOIN stock_locations sl ON sl.id = sb.location_id
+          JOIN ingredients i ON i.id = sb.ingredient_id
+          LEFT JOIN stock_reorder_points srp ON srp.location_id = sb.location_id AND srp.ingredient_id = sb.ingredient_id AND srp.unit = sb.unit
+          WHERE sl.branch_id = ANY($1::text[])`, [filters.branchIds]),
         pool.query<{ id: string; location_id: string; ingredient_id: string; quantity_delta: NumericRow; unit: string; event_type: string; source_type: string; source_id: string; created_at: string }>(
           `SELECT min(il.id) AS id, il.location_id, il.ingredient_id, sum(il.quantity_delta) AS quantity_delta,
              il.unit, 'LEDGER_SUM' AS event_type, 'STOCK_LOCATION' AS source_type, il.location_id AS source_id,
@@ -656,7 +663,7 @@ export function createPostgresOperationsRepository(pool: pg.Pool): OperationsRep
       const workspace: BohWorkspace = {
         purchaseOrders: purchaseOrderRows.rows.map((row) => ({ id: row.id, branchId: row.branch_id, supplierId: row.supplier_id, status: row.status, lines: [], createdAt: row.created_at, updatedAt: row.updated_at })),
         receipts: [],
-        stockBalances: balanceRows.rows.map((row) => ({ locationId: row.location_id, branchId: row.branch_id, locationLabel: row.location_label, locationKind: row.location_kind, ingredientId: row.ingredient_id, quantity: Number(row.quantity), reorderPoint: Number(row.reorder_point), unit: row.unit, updatedAt: row.updated_at, reconciliationRequired: row.reconciliation_required })),
+        stockBalances: balanceRows.rows.map((row) => ({ locationId: row.location_id, branchId: row.branch_id, locationLabel: row.location_label, locationKind: row.location_kind, ingredientId: row.ingredient_id, ingredientName: row.ingredient_name, quantity: Number(row.quantity), reorderPoint: Number(row.reorder_point), unit: row.unit, updatedAt: row.updated_at, reconciliationRequired: row.reconciliation_required })),
         stockRequests: stockRequestRows.rows.map((row) => ({ id: row.id, fromLocationId: '', toLocationId: row.to_location_id, status: row.status, reason: row.reason, lines: [], createdAt: row.created_at, updatedAt: row.updated_at })),
         dailyCounts: countRows.rows.map((row) => ({ id: row.id, branchId: row.branch_id, businessDate: row.business_date, status: row.status, lines: countLineRows.rows.filter((line) => line.daily_count_id === row.id).map((line) => ({ ingredientId: line.ingredient_id, openingQuantity: Number(line.opening_quantity), receivedQuantity: Number(line.received_quantity), theoreticalSoldQuantity: line.theoretical_sold_quantity === undefined ? undefined : Number(line.theoretical_sold_quantity), theoreticalSoldStatus: line.theoretical_sold_status, closingQuantity: Number(line.closing_quantity), varianceQuantity: Number(line.variance_quantity), unit: line.unit })), createdAt: row.created_at })),
         wastage: wastageRows.rows.map((row) => ({ id: row.id, branchId: row.branch_id, ingredientId: row.ingredient_id, quantity: Number(row.quantity), unit: row.unit, reason: row.reason, standardPrice: Number(row.standard_price), value: Number(row.value), status: row.status, createdAt: row.created_at })),

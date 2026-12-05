@@ -1,0 +1,33 @@
+.stock-day { display: grid; gap: 1rem; }
+.stock-day h2, .stock-day h3, .stock-day h4, .stock-day p { margin: 0; }
+.stock-day p, .stock-day small, .stock-day dt { color: var(--soft); }
+.stock-day-header, .stock-day-filters { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 1rem; }
+.stock-day-header > div { display: grid; gap: .5rem; }
+.stock-day label { display: grid; gap: .375rem; }
+.stock-day input, .stock-day select, .stock-day textarea { box-sizing: border-box; width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: inherit; padding: .5rem .625rem; font: inherit; }
+.stock-day input[type="date"] { color-scheme: dark; }
+.stock-day :focus-visible { outline: 2px solid var(--teal); outline-offset: 3px; }
+.stock-day-tabs, .stock-day-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.stock-day-tabs [aria-pressed="true"] { border-color: var(--teal); color: var(--teal); }
+.stock-day-list, .stock-day-history ul { list-style: none; margin: 0; padding: 0; }
+.stock-day-list > li { border-top: 1px solid var(--line); min-width: 0; }
+.stock-day-row { display: grid; grid-template-columns: minmax(9rem, 1fr) minmax(0, 2fr) auto; align-items: center; gap: .75rem; padding: .875rem 0; }
+.stock-day-row h3 { font-size: 1rem; overflow-wrap: anywhere; }
+.stock-day-row dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .625rem; margin: 0; }
+.stock-day-row dd { margin: .1875rem 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.stock-day-alert, .stock-day-confirmation { border-left: 3px solid var(--gold); padding: .625rem .75rem; background: var(--panel-2); }
+.stock-day-confirmation { border-color: var(--teal); }
+.stock-day .stock-day-risk { color: var(--gold); }
+.stock-day-editor { display: grid; gap: .875rem; max-width: 40rem; margin: 0 0 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: 6px; }
+.stock-day-history { display: grid; gap: .5rem; border-top: 1px solid var(--line); padding-block-start: 1rem; }
+.stock-day-history li { display: grid; gap: .25rem; border-bottom: 1px solid var(--line); padding: .625rem 0; overflow-wrap: anywhere; }
+
+@media (max-width: 900px) {
+  .stock-day-row { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+  .stock-day-row dl { width: 100%; }
+}
+
+@media (max-width: 520px) {
+  .stock-day-row dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stock-day-header label, .stock-day-filters label { width: 100%; }
+}

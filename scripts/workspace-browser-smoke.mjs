@@ -103,6 +103,22 @@ try {
     })()`));
   }
 
+  async function stockForm(selector) {
+    await until(selector, () => evaluate(`(() => {
+      const control = document.querySelector(${JSON.stringify('#stock-day ' + selector)});
+      if (!control || control.disabled) return false;
+      control.click();
+      return true;
+    })()`));
+  }
+
+  async function logIn(email) {
+    await text('Đăng nhập nhân viên');
+    await evaluate(`document.querySelector('#staff-email').value = ${JSON.stringify(email)};
+      document.querySelector('#staff-password').value = 'luminex-demo'; true`);
+    await button('Đăng nhập');
+  }
+
   await cdp('Page.enable');
   await cdp('Network.enable');
   await viewport(320);
@@ -112,9 +128,7 @@ try {
   await cdp('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
   await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
   assert.equal(await evaluate('document.activeElement.id'), 'staff-email');
-  await evaluate(`document.querySelector('#staff-email').value = 'admin@luminex.local';
-    document.querySelector('#staff-password').value = 'luminex-demo'; true`);
-  await button('Đăng nhập');
+  await logIn('admin@luminex.local');
   await text('Linh Nguyễn');
 
   await viewport(900);
@@ -127,6 +141,27 @@ try {
   await viewport(1366);
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
 
+  await button('Menu nhanh');
+  await until('catalog item available in quick menu settings', () => evaluate('Boolean(document.querySelector(\'[aria-labelledby="quick-settings-edit"] option[value="smoke_cash_item"]\'))'));
+  await evaluate(`(() => {
+    const select = document.querySelector('[aria-labelledby="quick-settings-edit"] select');
+    select.value = 'smoke_cash_item';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  await text('Tên hiển thị tiếng Anh');
+  await evaluate(`(() => {
+    const form = document.querySelector('.quick-settings-form');
+    form.elements.nameVi.value = 'Gỏi gà';
+    form.elements.nameEn.value = 'Chicken salad';
+    form.elements.prepMin.value = '5';
+    form.elements.prepMax.value = '10';
+    return true;
+  })()`);
+  await button('Lưu menu nhanh');
+  await text('Đã lưu menu nhanh cho Gỏi gà.');
+
+  await button('Cấu hình chi nhánh');
   await button('Xem thành viên');
   await button('Tạo tài khoản');
   await evaluate(`(() => {
@@ -164,6 +199,99 @@ try {
   await text('Đã mở lại kỳ kiểm kê.');
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
 
+  await button('Tồn kho trong ngày');
+  await text('Ức gà');
+  await stockForm('button[aria-label="Ghi tồn đầu ngày · Ức gà"]');
+  await evaluate(`(() => {
+    const form = document.querySelector('#stock-day form');
+    form.elements.quantity.value = '9000';
+    form.elements.expectedDemand.value = '6000';
+    return form.reportValidity();
+  })()`);
+  await stockForm('form button[type="submit"]');
+  await text('Đã lưu số kiểm.');
+  await text('Đủ cho mức dự kiến');
+  await button('Đăng xuất');
+  await viewport(320);
+  await logIn('kitchen@luminex.local');
+  await text('Bếp thử nghiệm');
+  await button('Báo sự cố kho');
+  await text('Ức gà');
+  assert(await evaluate(`!document.querySelector('nav')?.textContent.includes('Tồn kho trong ngày')`));
+  await evaluate(`(() => {
+    const ingredient = document.querySelector('[aria-labelledby="stock-incident-title"] select');
+    ingredient.value = 'ingredient_chicken';
+    ingredient.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  await text('Lượng hao hụt ước tính nếu biết');
+  await evaluate(`(() => {
+    const form = document.querySelector('[aria-labelledby="stock-incident-title"] form');
+    form.elements.quantity.value = '250';
+    form.elements.note.value = 'Đổ khay trong lúc phục vụ';
+    return form.reportValidity();
+  })()`);
+  await button('Gửi cảnh báo');
+  await text('Đã gửi cảnh báo cho quản lý.');
+  assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
+  await button('Đăng xuất');
+  await viewport(900);
+  await logIn('admin@luminex.local');
+  await text('Linh Nguyễn');
+  await button('Sự cố trong ca');
+  await text('Cảnh báo tồn kho');
+  await button('Nhận xử lý');
+  await text('Thời gian đến lúc nhận');
+  await viewport(320);
+  assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
+  await until('open stock source', () => evaluate(`(() => {
+    const link = [...document.querySelectorAll('a')].find((item) => item.textContent.trim() === 'Mở chứng từ kho');
+    if (!link) return false;
+    link.click();
+    return true;
+  })()`));
+  await text('Đổ khay trong lúc phục vụ');
+  await button('Cuối ngày');
+  await text('Hao hụt đã ghi');
+  await stockForm('button[aria-label="Chốt số đếm · Ức gà"]');
+  await evaluate(`document.querySelector('#stock-day form input[name="quantity"]').value = '8750'; true`);
+  await stockForm('form button[type="submit"]');
+  await text('Đã lưu số kiểm.');
+  assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
+
+  await viewport(900);
+  await button('Báo cáo kho');
+  await text('Chênh lệch kiểm kê');
+  await text('1 dòng thiếu định mức');
+  await cdp('Network.setBlockedURLs', { urls: ['*/api/v1/branches/branch_central/inventory-variance/ingredient_chicken*'] });
+  await until('open chicken variance documents', () => evaluate(`(() => {
+    const row = [...document.querySelectorAll('#inventory-variance .variance-counts button')]
+      .find((item) => item.textContent.includes('Ức gà') && item.textContent.includes('Thiếu định mức'));
+    if (!row) return false;
+    row.click();
+    return true;
+  })()`));
+  await text('Chứng từ · Ức gà');
+  assert.equal(await evaluate('document.activeElement.id'), 'variance-documents-title');
+  await text('Thử lại');
+  await cdp('Network.setBlockedURLs', { urls: [] });
+  await button('Thử lại');
+  await text('Hao hụt (1)');
+  await until('open wastage document', () => evaluate(`(() => {
+    const section = [...document.querySelectorAll('.variance-source-group')]
+      .find((item) => item.firstElementChild.textContent.trim() === 'Hao hụt (1)');
+    if (!section?.querySelector('li details')) return false;
+    section.firstElementChild.click();
+    section.querySelector('li summary').click();
+    return true;
+  })()`));
+  await text('Đổ khay trong lúc phục vụ');
+  await text('250 g');
+  await viewport(320);
+  assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
+  await button('Đóng chứng từ');
+  assert.equal(await evaluate('document.activeElement.id'), 'inventory-variance-title');
+
   await cdp('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
   await button('Đăng xuất');
   await text('Không gian làm việc đã khóa');
@@ -185,11 +313,30 @@ try {
   await cdp('Page.navigate', { url: origin + '/guest?branchId=branch_central' });
   await text('Chưa tải được tình trạng bàn.');
   assert(await evaluate('!document.querySelector(".guest-availability, .guest-form")'));
+  await text('Gỏi gà');
+  assert(await evaluate('!document.body.innerText.includes("Món có thể kịp")'));
   await text('Hỏi nhân viên tại cửa.');
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
   await cdp('Network.setBlockedURLs', { urls: [] });
   await button('Cập nhật lại');
   await text('Đang nhận khách');
+  await text('Tôi có 30 phút');
+  await text('Món có thể kịp');
+  await text('Chuẩn bị 5–10 phút');
+  await button('EN');
+  await text('I have 30 minutes');
+  await text('Table wait');
+  await text('Chicken salad');
+  await text('Prep 5–10 min');
+  await evaluate(`(() => {
+    const select = document.querySelector('.quick-guest-budget select');
+    select.value = '15';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  await text('I have 15 minutes');
+  await text('may take longer than your budget');
+  await button('VI');
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
   await evaluate(`(() => {
     const fetchOriginal = window.fetch;
@@ -225,7 +372,7 @@ try {
   await cdp('Page.navigate', { url: origin + '/guest/table?token=invalid-browser-smoke-qr-token-placeholder' });
   await text('Vui lòng quét lại mã tại bàn hoặc liên hệ nhân viên');
   assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
-  console.log('Chrome smoke passed: keyboard, workspace bootstrap, account lifecycle, inventory period, offline logout, guest recovery and idempotent queue retry.');
+  console.log('Chrome smoke passed: keyboard, workspace bootstrap, account lifecycle, stock opening and closing, incident acknowledgement, variance document trace and retry, offline logout, bilingual quick menu, guest recovery and idempotent queue retry.');
 } finally {
   socket?.close();
 

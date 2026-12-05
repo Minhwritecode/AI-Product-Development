@@ -144,7 +144,7 @@ export type GoodsReceiptLine = { ingredientId: string; acceptedQuantity: number;
 
 export type GoodsReceipt = { id: string; branchId: string; purchaseOrderId: string; status: GoodsReceiptStatus; lines: GoodsReceiptLine[]; confirmedAt?: string; createdAt: string };
 
-export type StockBalance = { locationId: string; locationLabel: string; locationKind: 'WAREHOUSE' | 'BRANCH'; branchId?: string; ingredientId: string; quantity: number; reorderPoint?: number; unit: string; updatedAt: string; reconciliationRequired?: boolean; };
+export type StockBalance = { locationId: string; locationLabel: string; locationKind: 'WAREHOUSE' | 'BRANCH'; branchId?: string; ingredientId: string; ingredientName?: string; quantity: number; reorderPoint?: number; unit: string; updatedAt: string; reconciliationRequired?: boolean; };
 
 export type StockLedgerEntry = { id: string; locationId: string; ingredientId: string; quantityDelta: number; unit: string; eventType: string; sourceType: string; sourceId: string; createdAt: string };
 
@@ -177,11 +177,15 @@ export type InventoryReview = 'approve' | 'reject';
 
 export type BohWorkspace = { stockLocations?: Array<{ id: string; kind: 'WAREHOUSE' | 'BRANCH'; label: string }>; purchaseOrders: PurchaseOrder[]; receipts: GoodsReceipt[]; stockBalances: StockBalance[]; stockRequests: StockRequest[]; dailyCounts: DailyCount[]; wastage: WastageRecord[]; ledger: StockLedgerEntry[] };
 
-export type DashboardMetric = { value: number; unit: 'COUNT' | 'VND' | 'STOCK_UNITS' | 'NOT_AVAILABLE'; sourceCount: number };
+export type DashboardMetric = { value: number; unit: 'COUNT' | 'VND' | 'NOT_AVAILABLE'; sourceCount: number };
 
 export type DashboardLowStock = { locationId: string; ingredientId: string; quantity: number; reorderPoint: number; unit: string; status: 'LOW' | 'OUT' };
 
-export type DashboardDiscrepancy = { locationId: string; ingredientId: string; projectedQuantity: number; ledgerQuantity: number; varianceQuantity: number; unit: string; status: 'MATCHED' | 'MISMATCH' };
+export type DashboardDiscrepancy = {
+  branchId?: string; locationId: string; locationLabel: string; ingredientId: string; ingredientName: string;
+  projectedQuantity: number; ledgerQuantity: number | null; varianceQuantity: number | null;
+  unit: string; status: 'MATCHED' | 'MISMATCH' | 'UNIT_REVIEW';
+};
 
 export type DashboardAuditLog = { id: string; branchId?: string; actorId?: string; action: string; entityType: string; entityId: string; requestId: string; reason?: string; occurredAt: string };
 

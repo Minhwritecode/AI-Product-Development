@@ -1,12 +1,13 @@
 import type { FastifyInstance, onRequestHookHandler } from 'fastify';
 import type pg from 'pg';
 import { actor, envelope, readIdempotencyKey } from '../platform/http.js';
-import { assert, branchAccess } from '../platform/errors.js';
+import { assert, assertPermission, branchAccess } from '../platform/errors.js';
 import type { Actor } from '../platform/types.js';
 import { getOperationalReport } from './reporting.js';
 import { createPosReview } from './pos-review.js';
 import type { Sale } from './pos-review.js';
 import { suggestRecipe } from './assistant.js';
+import { createShiftIncidentsRepository } from './shift-incidents-repository.js';
 
 type Scope = { Params: { branchId: string }; Querystring: { day?: string; shiftId?: string } };
 
@@ -21,6 +22,31 @@ function reportAccess(current: Actor, branchId: string) {
 
 export function registerInsightsRoutes(app: FastifyInstance, pool: pg.Pool, authenticate: onRequestHookHandler) {
   const pos = createPosReview(pool);
+  const shiftIncidents = createShiftIncidentsRepository(pool);
+
+  app.get<{ Params: { branchId: string } }>('/api/v1/branches/:branchId/shift-incidents', { preHandler: authenticate }, async (request, reply) => {
+    const { branchId } = request.params;
+
+    reportAccess(actor(request), branchId);
+    reply.header('Cache-Control', 'no-store');
+
+    return envelope(await shiftIncidents.list(branchId), request.id);
+  });
+
+  app.post<{ Params: { branchId: string; incidentId: string } }>('/api/v1/branches/:branchId/shift-incidents/:incidentId/acknowledge', {
+    preHandler: authenticate,
+    schema: { params: { type: 'object', required: ['branchId', 'incidentId'], properties: { branchId: id, incidentId: { type: 'string', pattern: '^incident_[a-f0-9]{32}$' } } } }
+  }, async (request) => {
+    const current = actor(request);
+    const { branchId, incidentId } = request.params;
+    const key = readIdempotencyKey(request);
+
+    reportAccess(current, branchId);
+    assertPermission(current, 'task:write', branchId);
+    assert(key.length <= 128, 'VALIDATION_ERROR', 'Idempotency-Key quá dài', 422);
+
+    return envelope(await shiftIncidents.acknowledge(branchId, incidentId, current.id, key, request.id), request.id);
+  });
 
   async function report(current: Actor, branchId: string, day?: string, shiftId?: string) {
     reportAccess(current, branchId);

@@ -1,0 +1,52 @@
+.foh-queue-view .queue-meta {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.foh-queue-view .queue-token small,
+.foh-queue-view .queue-wait-budget {
+  color: var(--soft);
+  font-size: 1rem;
+}
+
+.foh-queue-view .queue-fit-detail {
+  display: grid;
+  gap: 3px;
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+
+.foh-queue-view [data-recommended="true"] .queue-fit-detail strong {
+  color: var(--teal);
+}
+
+.foh-queue-view .foh-queue-row .button {
+  min-height: 44px;
+}
+
+.foh-queue-view .foh-queue-row .inline-confirm {
+  grid-column: 1 / -1;
+}
+
+.foh-queue-view .reservation-row:focus {
+  outline: 2px solid var(--teal);
+  outline-offset: 3px;
+}
+
+@media (max-width: 480px) {
+  .foh-queue-view .foh-queue-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .foh-queue-view .foh-queue-row .queue-meta,
+  .foh-queue-view .foh-queue-row .task-actions {
+    grid-column: auto;
+    grid-row: auto;
+  }
+
+  .foh-queue-view .foh-queue-row .task-actions {
+    flex-wrap: wrap;
+  }
+}

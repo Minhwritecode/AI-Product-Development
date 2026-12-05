@@ -16,6 +16,7 @@ export function FloorPanel({ api, token, branchId, canManageQr }: Props) {
   const [error, setError] = useState('');
   const [stale, setStale] = useState(false);
   const [menu, setMenu] = useState<MasterDataOverview | null>(null);
+  const [soldOut, setSoldOut] = useState<string[]>([]);
   const [draft, setDraft] = useState<SessionOrder | null>(null);
   const checkoutKeys = useRef(new Map<string, string>());
   const [checkout, setCheckout] = useState('');
@@ -31,13 +32,15 @@ export function FloorPanel({ api, token, branchId, canManageQr }: Props) {
 
   const refresh = useCallback(async () => {
     try {
-      const [nextBoard, nextMenu] = await Promise.all([
+      const [nextBoard, nextMenu, availability] = await Promise.all([
         api.floorBoard(token, branchId),
-        api.masterData(token, branchId)
+        api.masterData(token, branchId),
+        api.menuAvailability(token, branchId)
       ]);
 
       setBoard(nextBoard);
       setMenu(nextMenu);
+      setSoldOut(availability.unavailableItemIds);
       setStale(false);
       setError('');
     } catch (caught) {
@@ -52,6 +55,27 @@ export function FloorPanel({ api, token, branchId, canManageQr }: Props) {
 
     return () => window.clearInterval(timer);
   }, [refresh]);
+
+  const focusedTable = useRef('');
+
+  useEffect(() => {
+    function focusTable() {
+      const target = window.location.hash.slice(1);
+
+      if (!target.startsWith('table-') || target === focusedTable.current) return;
+      const element = document.getElementById(target);
+
+      if (element) {
+        focusedTable.current = target;
+        element.focus();
+      }
+    }
+
+    focusTable();
+    window.addEventListener('hashchange', focusTable);
+
+    return () => window.removeEventListener('hashchange', focusTable);
+  }, [board]);
 
   async function run(id: string, action: () => Promise<void>) {
     setBusyId(id);
@@ -99,6 +123,21 @@ export function FloorPanel({ api, token, branchId, canManageQr }: Props) {
 
   function changeCoursePolicy(value: string) {
     if (value === 'AS_READY' || value === 'SERVE_TOGETHER') void setCoursePolicy(value);
+  }
+
+  async function removeUnavailableLines() {
+    if (!draft || draft.status !== 'DRAFT') return;
+    const lines = draft.lines.filter((line) => !soldOut.includes(line.menuItemId));
+
+    if (!lines.length) {
+      setDraft(null);
+
+      return;
+    }
+
+    await run(draft.id, async () => {
+      setDraft(await api.updateOrderDraft(token, draft.id, { coursePolicy: draft.coursePolicy, lines }));
+    });
   }
 
   function showQr(tableId: string, tableToken: string, expiresAt: string) {
@@ -159,6 +198,8 @@ export function FloorPanel({ api, token, branchId, canManageQr }: Props) {
     });
   }
 
+  const draftSoldOut = draft?.status === 'DRAFT' && draft.lines.some((line) => soldOut.includes(line.menuItemId));
+
   return <section className="floor-panel panel" aria-labelledby="floor-title">
     <div className="section-heading"><div><h1 id="floor-title">Bàn &amp; vệ sinh</h1></div><button className="button button-secondary" onClick={() => void refresh()}>Cập nhật</button></div>
     <p className="section-lede" aria-live="polite">{stale ? 'Dữ liệu có thể đã cũ. Vui lòng thử lại.' : board ? `Cập nhật lúc ${new Date(board.asOf).toLocaleTimeString('vi-VN')}` : 'Đang tải trạng thái bàn…'}</p>
@@ -179,7 +220,7 @@ export function FloorPanel({ api, token, branchId, canManageQr }: Props) {
           : [];
       }) : [];
 
-      return <article className="floor-table" key={table.id}>
+      return <article className="floor-table" key={table.id} id={`table-${table.id}`} tabIndex={-1}>
         <div><strong>{table.label}</strong><span>{statusLabel[table.status]}</span></div>
         <p>{table.capacity} chỗ{table.accessibilityTags.length ? ` · ${table.accessibilityTags.join(', ')}` : ''}</p>
         {table.status === 'READY' && <><button disabled={busyId === table.id || partySize < 1 || partySize > table.capacity} onClick={() => void run(table.id, async () => { await api.seatTable(token, { branchId, tableId: table.id, partySize, sourceType: 'WALK_IN' }); })}>Xếp khách tại chỗ</button><button disabled={busyId === table.id || partySize < 1 || partySize > table.capacity || holdMinutes < 1 || holdMinutes > 30} onClick={() => void run(table.id, async () => { await api.holdTable(token, { branchId, tableId: table.id, partySize, minutes: holdMinutes }); })}>Giữ bàn {holdMinutes} phút</button></>}
@@ -221,17 +262,28 @@ export function FloorPanel({ api, token, branchId, canManageQr }: Props) {
           <div className="button-row"><button className="button button-primary" disabled={Boolean(busyId)}>Xác nhận gộp bàn</button>
             <button type="button" disabled={Boolean(busyId)} onClick={() => setMergeSource('')}>Đóng</button></div>
         </form>}
-        {session && <label className="floor-party">Thêm món<select value="" disabled={Boolean(busyId)}
+        {session && <label className="floor-party">Thêm món<select value="" disabled={Boolean(busyId) || stale}
           onChange={(event) => { if (event.target.value) void addRound(session.id, event.target.value); }}>
           <option value="">Chọn món</option>
-          {menu?.menuItems.filter((item) => item.status === 'PUBLISHED').map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+          {menu?.menuItems.filter((item) => item.status === 'PUBLISHED').map((item) => <option key={item.id} value={item.id} disabled={soldOut.includes(item.id)}>{item.name}{soldOut.includes(item.id) ? ' · Tạm hết' : ''}</option>)}
         </select></label>}
         {cleaning?.status === 'OPEN' && <button disabled={busyId === table.id} onClick={() => void run(table.id, async () => { await api.claimCleaning(token, cleaning.id); })}>Nhận vệ sinh{cleaning.priority === 'HIGH' ? ' · ưu tiên cao' : ''}</button>}
         {cleaning?.status === 'CLAIMED' && <button disabled={busyId === table.id} onClick={() => void run(table.id, async () => { await api.completeCleaning(token, cleaning.id); })}>Xác nhận đã sạch</button>}
       </article>;
     })}</div>
     {board?.tables.length === 0 && <p>Chưa có bàn trong chi nhánh này.</p>}
-    {draft && <aside className="floor-draft" aria-live="polite"><strong>{board?.tables.find((table) => table.id === board.sessions.find((session) => session.id === draft.serviceSessionId)?.tableId)?.label ?? 'Bàn'} · Lượt {draft.roundNumber} · {draft.status === 'DRAFT' ? 'Chưa gửi' : 'Đã gửi'}</strong><span>{draft.lines.map((line) => `${line.quantity}× ${line.itemName}`).join(' · ')}</span>{draft.status === 'DRAFT' && <><label className="floor-party">Cách phục vụ<select disabled={Boolean(busyId)} value={draft.coursePolicy} onChange={(event) => changeCoursePolicy(event.target.value)}><option value="AS_READY">Ra món khi sẵn sàng</option><option value="SERVE_TOGETHER">Ra cùng lúc</option></select></label><button disabled={Boolean(busyId)} onClick={() => void run(draft.id, async () => { setDraft(await api.sendOrder(token, draft.id)); })}>Gửi bếp và bar</button></>}</aside>}
+    {draft && <aside className="floor-draft" aria-live="polite">
+      <strong>{board?.tables.find((table) => table.id === board.sessions.find((session) => session.id === draft.serviceSessionId)?.tableId)?.label ?? 'Bàn'} · Lượt {draft.roundNumber} · {draft.status === 'DRAFT' ? 'Chưa gửi' : 'Đã gửi'}</strong>
+      <p>{draft.lines.map((line) => `${line.quantity}× ${line.itemName}${draftSoldOut && soldOut.includes(line.menuItemId) ? ' (tạm hết)' : ''}`).join(' · ')}</p>
+      {draft.status === 'DRAFT' && (draftSoldOut
+        ? <button disabled={Boolean(busyId) || stale} onClick={() => void removeUnavailableLines()}>Bỏ món tạm hết khỏi lượt chưa gửi</button>
+        : <>
+          <label className="floor-party">Cách phục vụ<select disabled={Boolean(busyId) || stale} value={draft.coursePolicy} onChange={(event) => changeCoursePolicy(event.target.value)}>
+            <option value="AS_READY">Ra món khi sẵn sàng</option><option value="SERVE_TOGETHER">Ra cùng lúc</option>
+          </select></label>
+          <button disabled={Boolean(busyId) || stale} onClick={() => void run(draft.id, async () => { setDraft(await api.sendOrder(token, draft.id)); })}>Gửi bếp và bar</button>
+        </>)}
+    </aside>}
     {qrLink && board?.sessions.some((session) => session.tableId === qrLink.tableId) && <aside className="floor-draft">
       <strong>QR bàn {board.tables.find((table) => table.id === qrLink.tableId)?.label}</strong>
       <a href={qrLink.url} target="_blank" rel="noreferrer">Mở trang khách</a>

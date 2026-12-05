@@ -49,6 +49,11 @@ SELECT 'smoke_cashier', 'cashier@luminex.local', 'Thu Hà', password_hash
 FROM users WHERE id = 'usr_owner';
 INSERT INTO user_roles (user_id, role_code) VALUES ('smoke_cashier', 'CASHIER');
 INSERT INTO branch_memberships (user_id, branch_id) VALUES ('smoke_cashier', 'branch_central');
+INSERT INTO users (id, email, display_name, password_hash)
+SELECT 'smoke_kitchen', 'kitchen@luminex.local', 'Bếp thử nghiệm', password_hash
+FROM users WHERE id = 'usr_owner';
+INSERT INTO user_roles (user_id, role_code) VALUES ('smoke_kitchen', 'KITCHEN');
+INSERT INTO branch_memberships (user_id, branch_id) VALUES ('smoke_kitchen', 'branch_central');
 INSERT INTO menu_categories (id, restaurant_id, name) VALUES ('smoke_cash_menu', 'rest_luminex', 'Menu test tiền mặt');
 INSERT INTO menu_items (id, restaurant_id, category_id, name, price, status, station_code)
 VALUES ('smoke_cash_item', 'rest_luminex', 'smoke_cash_menu', 'Món kiểm thử', 100000, 'PUBLISHED', 'KITCHEN');

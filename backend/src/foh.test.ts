@@ -2,6 +2,62 @@ import { describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
 
 describe('week 8 FOH availability and queue', () => {
+  it('recommends the first party that fits while keeping earlier parties in the queue', async () => {
+    const app = buildApp();
+    const login = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { email: 'admin@luminex.local', password: 'luminex-demo' } });
+    const auth = { authorization: `Bearer ${String(login.json().data.token)}` };
+    const queueUrl = '/api/v1/foh/queues?branchId=branch_central';
+
+    const hold = await app.inject({ method: 'POST', url: '/api/v1/table-holds',
+      headers: { ...auth, 'idempotency-key': 'fit-hold-six-seats' },
+      payload: { tableId: 'table_03', branchId: 'branch_central', partySize: 6, minutes: 10 }
+    });
+
+    expect(hold.statusCode).toBe(200);
+
+    async function join(partySize: number, key: string) {
+      const result = await app.inject({ method: 'POST', url: '/api/v1/guest/queues',
+        headers: { 'idempotency-key': key }, payload: { branchId: 'branch_central', partySize, timeBudgetMinutes: 30, language: 'vi' }
+      });
+
+      expect(result.statusCode).toBe(201);
+
+      return result.json().data;
+    }
+
+    const six = await join(6, 'queue-fit-six');
+    const two = await join(2, 'queue-fit-two');
+    const host = await app.inject({ method: 'GET', url: queueUrl, headers: auth });
+    expect(host.json().data).toEqual([
+      expect.objectContaining({ id: six.id, status: 'WAITING', tableFit: { status: 'NO_TABLE' } }),
+      expect.objectContaining({ id: two.id, status: 'WAITING', tableFit: {
+        status: 'RECOMMENDED', table: { label: 'T01', capacity: 2 }, earlierWaiting: [{ queueCode: six.queueCode, partySize: 6 }]
+      } })
+    ]);
+
+    const skippedWithoutReason = await app.inject({ method: 'POST', url: `/api/v1/foh/queues/${two.id}/call`, headers: auth });
+    expect(skippedWithoutReason.statusCode).toBe(422);
+
+    const called = await app.inject({ method: 'POST', url: `/api/v1/foh/queues/${two.id}/call`, headers: auth,
+      payload: { reason: 'Nhóm sáu khách đang chờ bàn phù hợp.' }
+    });
+
+    expect(called.statusCode).toBe(200);
+
+    const next = await join(2, 'queue-fit-two-next');
+    const refreshed = await app.inject({ method: 'GET', url: queueUrl, headers: auth });
+    expect(refreshed.json().data).toEqual([
+      expect.objectContaining({ id: six.id, status: 'WAITING' }),
+      expect.objectContaining({ id: two.id, status: 'CALLED' }),
+      expect.objectContaining({ id: next.id, tableFit: expect.objectContaining({ table: { label: 'T02', capacity: 4 } }) })
+    ]);
+
+    const guest = await app.inject({ method: 'GET', url: `/api/v1/guest/queues/${six.id}`, headers: { 'x-queue-access-token': six.accessToken } });
+    expect(guest.statusCode).toBe(200);
+    expect(guest.json().data).not.toHaveProperty('tableFit');
+    await app.close();
+  });
+
   it('shares guest and host queue state without requiring guest auth', async () => {
     const app = buildApp();
     const status = await app.inject({ method: 'GET', url: '/api/v1/guest/front-door/status?branchId=branch_central' });
