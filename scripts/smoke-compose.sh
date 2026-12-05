@@ -130,6 +130,7 @@ SELECT json_build_object(
   'receipts', (SELECT count(*) FROM bill_receipts),
   'closes', (SELECT json_agg(snapshot ORDER BY business_date, scope) FROM billing_day_closes),
   'ledger', (SELECT count(*) FROM inventory_ledger),
+  'incidents', (SELECT count(*) FROM shift_incident_acknowledgements),
   'audit', (SELECT count(*) FROM audit_logs)
 );
 SQL

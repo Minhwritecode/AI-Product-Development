@@ -29,6 +29,14 @@ const owner = await login('admin@luminex.local');
 
 const cashier = await login('cashier@luminex.local');
 
+const managerEmail = 'pilot-manager@luminex.local';
+
+await call(branchPath + '/accounts', { token: owner, status: 201, body: {
+  email: managerEmail, password: 'luminex-demo', displayName: 'Quản lý pilot', roles: ['MANAGER']
+} });
+
+const manager = await login(managerEmail);
+
 const now = new Date();
 
 const utcDate = now.toISOString().slice(0, 10);
@@ -50,7 +58,7 @@ const shift = await call('/shifts', { token: owner, status: 201, body: {
 
 await call('/shifts/' + shift.id + '/open', { token: cashier, body: {}, status: 403 });
 
-await call('/shifts/' + shift.id + '/open', { token: owner, body: {} });
+await call('/shifts/' + shift.id + '/open', { token: manager, body: {} });
 
 const profiles = JSON.parse(await readFile(new URL('./fixtures/pilot-branch-profiles.json', import.meta.url), 'utf8'));
 
@@ -103,6 +111,12 @@ const bill = await call('/service-sessions/' + session.id + '/bills', { token: c
 
 const billPath = '/bills/' + bill.id;
 
+const cashierDiscount = await call(billPath + '/apply-discount', {
+  token: cashier, body: { amount: policy.cashierDiscountLimit, reason: 'Giảm trong hạn mức thu ngân' }
+});
+
+assert.equal(cashierDiscount.snapshot.discount, policy.cashierDiscountLimit);
+
 const discount = await call(billPath + '/apply-discount', {
   token: cashier, body: { amount: 8000, reason: 'Giảm giá mẫu có quản lý duyệt' }
 });
@@ -111,7 +125,7 @@ assert.equal(discount.snapshot.pendingDiscount.amount, 8000);
 
 await call(billPath + '/approve-discount', { token: cashier, body: {}, status: 403 });
 
-await call(billPath + '/approve-discount', { token: owner, body: {} });
+await call(billPath + '/approve-discount', { token: manager, body: {} });
 
 const approved = await call(billPath + '/review', { token: cashier, body: {} });
 
@@ -152,7 +166,7 @@ const unmatched = { ...close, observed: { ...close.observed, CASH: 100000 } };
 
 await call(closePath, { token: cashier, body: unmatched, status: 403 });
 
-await call(closePath, { token: owner, body: unmatched, status: 409 });
+await call(closePath, { token: manager, body: unmatched, status: 409 });
 
 await call(closePath, { token: cashier, body: close });
 
@@ -164,7 +178,7 @@ const managerReportPath = branchPath + '/operational-report?day=' + businessDate
 
 await call(managerReportPath, { token: cashier, status: 403 });
 
-const managerReport = await call(managerReportPath, { token: owner });
+const managerReport = await call(managerReportPath, { token: manager });
 
 assert.equal(Number(managerReport.bills.find(({ id }) => id === bill.id)?.total), 104328);
 
@@ -204,4 +218,32 @@ assert.equal(workspace.stockBalances.find((row) => row.ingredientId === ingredie
 
 assert.equal(workspace.stockBalances.find((row) => row.ingredientId === ingredientId && row.locationId === branchStock)?.quantity, 8500);
 
-console.log('Pilot passed: branch policy fixtures, guest queue, QR served status, cash and shift reconciliation, receipt replay, stock transfer and manager report.');
+const kitchen = await login('kitchen@luminex.local');
+
+const stockDay = branchPath + '/stock-day';
+
+const { businessDate: date } = await call(stockDay, { token: manager });
+
+await call(stockDay + '/record-opening', { token: manager, body: { date, ingredientId, quantity: 8000, expectedDemand: 7500 } });
+
+const stockIncident = await call(stockDay + '/report-incident', { token: kitchen, body: {
+  date, ingredientId, category: 'SPILL_BREAKAGE', quantity: 200, note: 'Đổ khay trong lúc sơ chế'
+} });
+
+const incidents = branchPath + '/shift-incidents';
+
+const alert = (await call(incidents, { token: manager })).items.find(({ kind, targetId }) => kind === 'STOCK_ALERT' && targetId === stockIncident.id);
+
+assert(alert, 'The branch manager can open the alert for the reported stock incident');
+
+await call(incidents, { token: cashier, status: 403 });
+
+await call(incidents + '/' + alert.id + '/acknowledge', { token: manager, body: {} });
+
+const acknowledged = (await call(incidents, { token: manager })).items.find(({ id }) => id === alert.id);
+
+assert.equal(acknowledged?.owner, 'Quản lý pilot');
+
+assert(acknowledged.acknowledgedAt);
+
+console.log('Pilot passed: branch policy, guest queue, table QR, cash, receipt replay, shift close, stock transfer, and manager acknowledgement of the stock alert.');

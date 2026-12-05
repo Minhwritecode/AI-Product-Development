@@ -42,7 +42,25 @@ Tham khảo vai trò nhà hàng quick service và full service khi bố trí ca.
 | Kho cũ | Chủ sở hữu kho, chứng từ nhận/xuất, đơn vị gốc và chuẩn, số dư kiểm kê và lý do đối soát |
 | Bàn giao | Người trực, mã snapshot, digest phần mềm, kết quả thử và người xác nhận |
 
-CI chỉ áp dụng ba hồ sơ trong [dữ liệu kiểm thử](../../scripts/fixtures/pilot-branch-profiles.json)
-trên PostgreSQL tạm. Hồ sơ có mẫu thuế 8% và 10% để kiểm tra điều kiện tính
-toán. Cấu hình staging thật được nhập theo hồ sơ đã duyệt và nghiệm thu theo
-[runbook](release-operations.md).
+## Hồ sơ pilot Central trên staging
+
+Áp dụng cho `branch_central`, mô hình phục vụ tại bàn với một quầy thu ngân.
+Dùng tài khoản kiểm thử và giao dịch tiền mặt mô phỏng trong đợt nghiệm thu.
+
+| Hạng mục | Giá trị pilot |
+| --- | --- |
+| Ca và ngày đối soát | `Asia/Ho_Chi_Minh`. Ca từ 11:00 đến 23:00, kiểm đếm lúc 23:00 theo ngày địa phương. Xử lý bill còn mở trước khi chốt. |
+| Thuế, phí và giảm giá | Thuế mô phỏng 8%, phí phục vụ 5%, thu ngân tự duyệt tối đa 5.000 ₫ mỗi bill. Dùng menu kiểm thử có một mức thuế và giá chưa gồm thuế. |
+| Quyền | `CASHIER` thuộc Central thu tiền, phát hành biên nhận và chốt khi số đếm khớp. `MANAGER` cùng chi nhánh mở ca, duyệt giảm giá vượt hạn mức và xử lý chênh lệch. `OWNER` là người phụ trách dự phòng. |
+| Cảnh báo | `MANAGER` nhận sự cố kho tại **Xử lý sự cố trong ca**, mở nguồn và bấm nhận xử lý. `OWNER` tiếp nhận khi quản lý ca vắng mặt. Cảnh báo hạ tầng của staging gửi tới người trực vận hành được gán trên hệ thống giám sát. |
+| Tồn cũ | `MANAGER` đối chiếu hàng tại Central. `WAREHOUSE` cung cấp chứng từ kho trung tâm. Xác nhận chủ kho, đơn vị gốc, đơn vị chuẩn, chứng từ và số kiểm đếm trước khi đưa dòng tồn đang bị đánh dấu vào pilot. |
+
+Khung 11:00–23:00 dùng để lập lịch ca. Luminex ghi nhận chốt theo lệnh của nhân
+viên và quyền trên ca, do đó quản lý xác nhận ca kết thúc khi đã đối soát.
+Các mức trên phục vụ staging. Trước khi xuất hóa đơn thật, người phụ trách
+thuế xác nhận lại phạm vi món, phương pháp và hiệu lực.
+
+CI áp dụng ba hồ sơ trong [dữ liệu kiểm thử](../../scripts/fixtures/pilot-branch-profiles.json)
+trên PostgreSQL tạm. Luồng thu và đối soát dùng mức phí của hồ sơ phục vụ tại
+bàn. Múi giờ thử nghiệm được chọn để kiểm tra ngày đối soát khác ngày UTC.
+Ghi ca và chứng từ thử nghiệm khi áp dụng hồ sơ Central theo [runbook](release-operations.md).
