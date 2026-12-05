@@ -24,14 +24,21 @@ evidence="$directory/mobile-qa/maestro"
 cashier_id="$(cat "$directory/mobile-qa/cashier-id")"
 table_token="$(cat "$directory/mobile-qa/table-token")"
 result=0
+maestro=("$directory/maestro/bin/maestro" --device "$device" test --no-reinstall-driver --format junit)
+
+# Authorize the simulator to open this URL scheme before testing a real QR.
+# The consent dialog can consume the first launch on a freshly installed app.
+xcrun simctl openurl "$device" 'luminex://open/'
+"${maestro[@]}" --output "$directory/mobile-qa/junit-link-consent.xml" \
+  --debug-output "$evidence/link-consent" --test-output-dir "$evidence/link-consent" mobile/support/confirm-ios-link.yaml
+xcrun simctl terminate "$device" vn.luminex.operations > /dev/null 2>&1 || true
 
 run_flow() {
   local name="$1" link="$2" flow="$3"
   # Send the URL through iOS itself. Maestro accepts the first-launch prompt
   # by its label when the simulator presents one.
   if ! xcrun simctl openurl "$device" "$link" ||
-     ! "$directory/maestro/bin/maestro" --device "$device" test --no-reinstall-driver \
-        --format junit --output "$directory/mobile-qa/junit-$name.xml" \
+     ! "${maestro[@]}" --output "$directory/mobile-qa/junit-$name.xml" \
         --debug-output "$evidence/$name" --test-output-dir "$evidence/$name" \
         -e PILOT_TABLE_TOKEN="$table_token" \
         -e MOBILE_QA_CASHIER_ID="$cashier_id" "$flow"; then
