@@ -9,10 +9,11 @@ name: Guest front door and waitlist
           clearState: true
       - stopApp
       - openLink: luminex://open/guest?branchId=branch_central
+- runFlow: ../support/confirm-ios-link.yaml
 - extendedWaitUntil:
     visible: Đang nhận khách
     timeout: 15000
-- tapOn: EN
+- tapOn: ^English$
 - scrollUntilVisible:
     element:
       text: Join the queue.*

@@ -9,6 +9,7 @@ name: Cashier login, limited deep link and logout
           clearState: true
       - stopApp
       - openLink: luminex://open/staff/inventory
+- runFlow: ../support/confirm-ios-link.yaml
 - runFlow: ../support/cashier-login.yaml
 - assertNotVisible: Báo cáo kho
 - scrollUntilVisible:

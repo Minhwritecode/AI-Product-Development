@@ -1,0 +1,8 @@
+appId: vn.luminex.operations
+---
+- runFlow:
+    when:
+      platform: iOS
+      visible: '^Open in .*Luminex.*\?$'
+    commands:
+      - tapOn: ^Open$

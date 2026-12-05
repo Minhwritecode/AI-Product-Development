@@ -1,6 +1,7 @@
 appId: vn.luminex.operations
 name: Invalid table QR prompts the guest to scan again
 ---
+- runFlow: confirm-ios-link.yaml
 - extendedWaitUntil:
     visible: .*Vui lòng quét lại mã tại bàn.*
     timeout: 15000

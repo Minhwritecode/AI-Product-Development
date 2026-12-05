@@ -27,8 +27,8 @@ result=0
 
 run_flow() {
   local name="$1" link="$2" flow="$3"
-  # Send the URL through iOS itself. Safari's first-launch dialog is outside
-  # the flow and has changed position across Simulator versions.
+  # Send the URL through iOS itself. Maestro accepts the first-launch prompt
+  # by its label when the simulator presents one.
   if ! xcrun simctl openurl "$device" "$link" ||
      ! "$directory/maestro/bin/maestro" --device "$device" test --no-reinstall-driver \
         --format junit --output "$directory/mobile-qa/junit-$name.xml" \

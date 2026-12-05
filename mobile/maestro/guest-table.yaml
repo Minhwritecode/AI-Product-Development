@@ -9,6 +9,7 @@ name: Assigned table QR
           clearState: true
       - stopApp
       - openLink: luminex://open/guest/table?token=${PILOT_TABLE_TOKEN}
+- runFlow: ../support/confirm-ios-link.yaml
 - extendedWaitUntil:
     visible: Bàn T01
     timeout: 15000
