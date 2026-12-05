@@ -93,7 +93,7 @@
 Workflow **Native mobile QA** chạy Maestro trên Android Emulator và iPhone
 Simulator khi thay đổi mobile, frontend hoặc backend. Hai job build app từ
 cùng mã nguồn và khởi tạo PostgreSQL tạm riêng. Android dùng ảnh hệ thống
-AOSP Android 14. Maestro chạy hàng chờ song ngữ,
+AOSP Android 15. Maestro chạy hàng chờ song ngữ,
 QR đúng bàn và mã lỗi, đăng nhập Thu ngân, giới hạn deep link, đăng xuất và
 thu hồi tài khoản đang đăng nhập. Android có thêm bước bật chế độ máy bay,
 xem dữ liệu cũ rồi thử lại. iPhone Simulator nhận deep link qua `simctl openurl`,
