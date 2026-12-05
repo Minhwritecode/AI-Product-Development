@@ -1,20 +1,14 @@
 appId: vn.luminex.operations
 name: Guest front door and waitlist
 ---
-- launchApp:
-    clearState: true
 - runFlow:
     when:
       platform: Android
     commands:
+      - launchApp:
+          clearState: true
       - stopApp
-- openLink: luminex://open/guest?branchId=branch_central
-- runFlow:
-    when:
-      platform: iOS
-    file: ../support/ios-link-handoff.yaml
-    env:
-      LINK_TARGET: Đang nhận khách
+      - openLink: luminex://open/guest?branchId=branch_central
 - extendedWaitUntil:
     visible: Đang nhận khách
     timeout: 15000

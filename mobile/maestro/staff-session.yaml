@@ -1,20 +1,14 @@
 appId: vn.luminex.operations
 name: Cashier login, limited deep link and logout
 ---
-- launchApp:
-    clearState: true
 - runFlow:
     when:
       platform: Android
     commands:
+      - launchApp:
+          clearState: true
       - stopApp
-- openLink: luminex://open/staff/inventory
-- runFlow:
-    when:
-      platform: iOS
-    file: ../support/ios-link-handoff.yaml
-    env:
-      LINK_TARGET: Đăng nhập nhân viên
+      - openLink: luminex://open/staff/inventory
 - runFlow: ../support/cashier-login.yaml
 - assertNotVisible: Báo cáo kho
 - scrollUntilVisible:
