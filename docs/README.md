@@ -15,16 +15,27 @@
 | 08 | [Glossary & Decisions](08-glossary-and-decisions.md) | Thuật ngữ và quyết định sản phẩm |
 | 09 | [Unified Product Vision](09-unified-product-vision.md) | Vision FOH → BOH và production target |
 | 10 | [FOH QR Guest Experience](10-foh-qr-guest-experience.md) | Đặc tả QR trước cửa và tại bàn |
+
+## Hướng dẫn người dùng
+
+- [Hướng dẫn khách và nhân viên vận hành](11-user-and-operator-guide.md) — các luồng hiện có, phân chia theo vai trò và cách phục hồi khi cần nhân viên hỗ trợ.
+
 ## Tài liệu kỹ thuật
 
 - [Architecture Overview](architecture/overview.md)
 - [Data Model](architecture/data-model.md)
+- [API Reference](architecture/api-reference.md) — danh mục endpoint đang được triển khai trong backend.
 - [API Conventions](architecture/api-conventions.md)
 - [Development Setup](setup/local-development.md)
 - [Cloud Database & Runtime Configuration](setup/cloud-database.md)
 - [Testing Strategy](setup/testing-strategy.md)
 - [ADR-0001: BOH-first MVP](adr/0001-boh-first-mvp.md)
 - [ADR-0002: FOH Lite QR edge](adr/0002-foh-lite-qr-edge.md)
+
+## Phát triển và bàn giao
+
+- [Runbook phát hành và nghiệm thu](architecture/release-operations.md)
+- [Quy trình đóng góp](../CONTRIBUTING.md)
 
 ## UI/UX reference
 

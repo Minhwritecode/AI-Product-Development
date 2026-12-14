@@ -247,7 +247,8 @@ Dùng bản prerelease trên staging. Trước khi chuyển traffic, sao lưu Po
 | --- | --- |
 | Phạm vi và mục tiêu | [PRD](docs/02-prd.md), [Roadmap](docs/07-scope-and-roadmap.md) |
 | Kịch bản kiểm chứng | [Phân tích yêu cầu](docs/03-requirements-analysis.md), [User stories](docs/04-user-stories-acceptance.md) |
-| State machine và API | [Feature specs](docs/05-feature-specifications.md), [API conventions](docs/architecture/api-conventions.md) |
+| State machine và API | [Feature specs](docs/05-feature-specifications.md), [API reference](docs/architecture/api-reference.md), [API conventions](docs/architecture/api-conventions.md) |
+| Dùng sản phẩm theo vai trò | [Hướng dẫn khách và nhân viên vận hành](docs/11-user-and-operator-guide.md) |
 | QR và trải nghiệm khách | [FOH QR](docs/10-foh-qr-guest-experience.md), [UI/UX](docs/uiux/README.md) |
 | Phát triển và vận hành | [Development](docs/setup/local-development.md), [Release runbook](docs/architecture/release-operations.md), [Cấu hình chi nhánh pilot](docs/architecture/pilot-branch-profiles.md) |
 | Hướng dẫn đóng góp | [CONTRIBUTING.md](CONTRIBUTING.md), [Danh mục tài liệu](docs/README.md) |
